@@ -1,6 +1,6 @@
-export const PASSWORD_RESET_MAILER = Symbol('PASSWORD_RESET_MAILER');
+export const PASSWORD_RESET_SENDER = Symbol('PASSWORD_RESET_SENDER');
 
-export interface PasswordResetMailer {
+export interface PasswordResetSender {
   canSend(): boolean;
-  sendPasswordResetEmail(email: string, code: string, userName?: string): Promise<boolean>;
+  sendPasswordResetCode(phone: string, code: string, userName?: string): Promise<boolean>;
 }

@@ -42,16 +42,16 @@ export class AuthController {
 
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto) {
-    return this.auth.requestPasswordReset(dto.email);
+    return this.auth.requestPasswordReset(dto.telefono);
   }
 
   @Post('verify-reset-code')
   verifyResetCode(@Body() dto: VerifyResetCodeDto) {
-    return this.auth.verifyResetCode(dto.email, dto.code);
+    return this.auth.verifyResetCode(dto.telefono, dto.code);
   }
 
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.auth.resetPassword(dto.email, dto.code, dto.newPassword);
+    return this.auth.resetPassword(dto.telefono, dto.code, dto.newPassword);
   }
 }

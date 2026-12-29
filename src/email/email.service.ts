@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { BrevoClient, BrevoError } from '@getbrevo/brevo';
-import { PasswordResetMailer } from './password-reset-mailer';
 
 const DISPLAY_NAME_LIMIT = 70;
 
@@ -24,7 +23,7 @@ function escapeHtml(value: string): string {
 }
 
 @Injectable()
-export class EmailService implements PasswordResetMailer {
+export class EmailService {
   private readonly logger = new Logger(EmailService.name);
   private readonly client: BrevoClient | null;
   private readonly senderEmail: string;

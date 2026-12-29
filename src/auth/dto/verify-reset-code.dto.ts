@@ -1,12 +1,13 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsString, Length, Matches, MaxLength } from 'class-validator';
-import { normalizeEmail } from '../normalize-email';
+import { IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import { normalizePhone } from '../normalize-phone';
 
 export class VerifyResetCodeDto {
-  @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
-  @IsEmail()
-  @MaxLength(254)
-  email!: string;
+  @Transform(({ value }) => (typeof value === 'string' ? normalizePhone(value) : value))
+  @IsString()
+  @MinLength(8)
+  @MaxLength(20)
+  telefono!: string;
 
   @IsString()
   @Length(6, 6)

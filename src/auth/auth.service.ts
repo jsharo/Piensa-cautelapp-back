@@ -38,20 +38,20 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     const email = normalizeEmail(dto.email);
-    const nombreUsuario = dto.nombre_usuario.trim().toLowerCase();
     const telefono = dto.telefono.trim();
+    const nombre = dto.nombre?.trim() || email.split('@')[0].slice(0, 120) || 'Usuario';
+    const nombreUsuario = await this.buildUsername(dto.nombre_usuario, email);
 
     const existing = await this.prisma.usuario.findFirst({
       where: {
         OR: [
           { email: { equals: email, mode: 'insensitive' } },
-          { nombre_usuario: nombreUsuario },
           { telefono },
         ],
       },
     });
     if (existing) {
-      throw new ConflictException('El correo, usuario o teléfono ya está registrado');
+      throw new ConflictException('El correo o teléfono ya está registrado');
     }
 
     const hash = await bcrypt.hash(dto.contrasena, 10);
@@ -59,7 +59,7 @@ export class AuthService {
     try {
       const user = await this.prisma.usuario.create({
         data: {
-          nombre: dto.nombre.trim(),
+          nombre,
           nombre_usuario: nombreUsuario,
           email,
           telefono,
@@ -71,7 +71,7 @@ export class AuthService {
       return { user: this.toPublicUser(user), access_token: token, expires_in: SESSION_TTL };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('El correo, usuario o teléfono ya está registrado');
+        throw new ConflictException('El correo o teléfono ya está registrado');
       }
       throw error;
     }
@@ -128,16 +128,39 @@ export class AuthService {
     return this.toPublicUser(user);
   }
 
-  requestPasswordReset(email: string) {
-    return this.passwordReset.requestCode(email);
+  requestPasswordReset(telefono: string) {
+    return this.passwordReset.requestCode(telefono);
   }
 
-  verifyResetCode(email: string, code: string) {
-    return this.passwordReset.verifyCode(email, code);
+  verifyResetCode(telefono: string, code: string) {
+    return this.passwordReset.verifyCode(telefono, code);
   }
 
-  resetPassword(email: string, code: string, newPassword: string) {
-    return this.passwordReset.resetPassword(email, code, newPassword);
+  resetPassword(telefono: string, code: string, newPassword: string) {
+    return this.passwordReset.resetPassword(telefono, code, newPassword);
+  }
+
+  private async buildUsername(requested: string | undefined, email: string): Promise<string> {
+    const base = (requested?.trim().toLowerCase() || email.split('@')[0] || 'usuario')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24) || 'usuario';
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const suffix = attempt === 0 ? '' : String(attempt + 1);
+      const candidate = `${base}${suffix}`.slice(0, 30);
+      if (candidate.length < 3) {
+        continue;
+      }
+      const exists = await this.prisma.usuario.findUnique({ where: { nombre_usuario: candidate } });
+      if (!exists) {
+        return candidate;
+      }
+    }
+
+    return `u${Date.now().toString().slice(-8)}`;
   }
 
   private async findLoginUser(email: string) {

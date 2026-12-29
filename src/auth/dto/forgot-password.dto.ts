@@ -1,10 +1,11 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, MaxLength } from 'class-validator';
-import { normalizeEmail } from '../normalize-email';
+import { IsString, MaxLength, MinLength } from 'class-validator';
+import { normalizePhone } from '../normalize-phone';
 
 export class ForgotPasswordDto {
-  @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
-  @IsEmail()
-  @MaxLength(254)
-  email!: string;
+  @Transform(({ value }) => (typeof value === 'string' ? normalizePhone(value) : value))
+  @IsString()
+  @MinLength(8)
+  @MaxLength(20)
+  telefono!: string;
 }

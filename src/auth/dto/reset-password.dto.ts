@@ -1,12 +1,14 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
-import { normalizeEmail } from '../normalize-email';
+import { IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import { normalizePhone } from '../normalize-phone';
+import { PASSWORD_RULE_MESSAGE, PASSWORD_RULE_REGEX } from '../password-rules';
 
 export class ResetPasswordDto {
-  @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
-  @IsEmail()
-  @MaxLength(254)
-  email!: string;
+  @Transform(({ value }) => (typeof value === 'string' ? normalizePhone(value) : value))
+  @IsString()
+  @MinLength(8)
+  @MaxLength(20)
+  telefono!: string;
 
   @IsString()
   @Length(6, 6)
@@ -14,7 +16,8 @@ export class ResetPasswordDto {
   code!: string;
 
   @IsString()
-  @MinLength(6)
+  @MinLength(8)
   @MaxLength(72)
+  @Matches(PASSWORD_RULE_REGEX, { message: PASSWORD_RULE_MESSAGE })
   newPassword!: string;
 }
