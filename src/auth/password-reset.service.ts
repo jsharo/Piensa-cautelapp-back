@@ -3,11 +3,12 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import * as bcrypt from 'bcrypt';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { PASSWORD_RESET_SENDER } from '../email/password-reset-mailer';
-import type { PasswordResetSender } from '../email/password-reset-mailer';
+import { PASSWORD_RESET_SENDER } from '../sms/password-reset-sender';
+import type { PasswordResetSender } from '../sms/password-reset-sender';
 import { normalizePhone } from './normalize-phone';
 import { getJwtSecret } from './jwt-secret';
 import { SessionService } from './session.service';
+import { RecoveryAttemptTracker } from './recovery-attempt.tracker';
 
 const CODE_TTL_MS = 15 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
@@ -28,16 +29,20 @@ export class PasswordResetService {
     private readonly prisma: PrismaService,
     @Inject(PASSWORD_RESET_SENDER) private readonly sender: PasswordResetSender,
     private readonly sessions: SessionService,
+    private readonly recoveryAttempts: RecoveryAttemptTracker,
   ) {}
 
   async requestCode(telefono: string): Promise<{ message: string }> {
+    const normalized = normalizePhone(telefono);
+    this.recoveryAttempts.assertAllowed(`request:${normalized}`);
+
     if (!this.sender.canSend()) {
       throw new ServiceUnavailableException(
         'El envío de SMS no está disponible. Inténtalo más tarde.',
       );
     }
 
-    const user = await this.findUserByPhone(telefono);
+    const user = await this.findUserByPhone(normalized);
     if (!user) {
       return { message: GENERIC_MESSAGE };
     }
@@ -85,7 +90,7 @@ export class PasswordResetService {
       return { message: GENERIC_MESSAGE };
     }
 
-    const sent = await this.sender.sendPasswordResetCode(user.telefono, code, user.nombre);
+    const sent = await this.sender.sendPasswordResetCode(normalizePhone(user.telefono), code);
     if (!sent) {
       await this.prisma.passwordReset.deleteMany({
         where: { id_usuario: user.id_usuario, code: codeHash },
@@ -96,6 +101,7 @@ export class PasswordResetService {
   }
 
   async verifyCode(telefono: string, code: string): Promise<{ message: string }> {
+    this.recoveryAttempts.assertAllowed(`verify:${normalizePhone(telefono)}`);
     const valid = await this.prisma.$transaction(async (tx) => {
       const result = await this.evaluateCode(tx, telefono, code);
       return result.ok;
@@ -107,6 +113,7 @@ export class PasswordResetService {
   }
 
   async resetPassword(telefono: string, code: string, newPassword: string): Promise<{ message: string }> {
+    this.recoveryAttempts.assertAllowed(`reset:${normalizePhone(telefono)}`);
     const passwordHash = await bcrypt.hash(newPassword, 10);
     const updated = await this.prisma.$transaction(async (tx) => {
       const result = await this.evaluateCode(tx, telefono, code);
@@ -169,10 +176,20 @@ export class PasswordResetService {
   ) {
     const normalized = normalizePhone(telefono);
     const digits = normalized.replace(/\D/g, '');
-    const users = await db.usuario.findMany({
-      select: { id_usuario: true, telefono: true, nombre: true },
+    const suffix = digits.slice(-9);
+    const candidates = await db.usuario.findMany({
+      where: {
+        OR: [
+          { telefono: normalized },
+          { telefono: digits },
+          { telefono: `+${digits}` },
+          ...(suffix.length === 9 ? [{ telefono: { endsWith: suffix } }] : []),
+        ],
+      },
+      select: { id_usuario: true, telefono: true },
+      take: 5,
     });
-    const matches = users.filter((user) => {
+    const matches = candidates.filter((user) => {
       const stored = normalizePhone(user.telefono);
       return stored === normalized || stored.replace(/\D/g, '') === digits;
     });

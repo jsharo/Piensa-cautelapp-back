@@ -4,9 +4,10 @@ import { PassportModule } from '@nestjs/passport';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
-import { EmailModule } from '../email/email.module';
+import { SmsModule } from '../sms/sms.module';
 import { PasswordResetService } from './password-reset.service';
 import { LoginAttemptTracker } from './login-attempt.tracker';
+import { RecoveryAttemptTracker } from './recovery-attempt.tracker';
 import { SessionService } from './session.service';
 import { getJwtSecret } from './jwt-secret';
 
@@ -17,10 +18,10 @@ import { getJwtSecret } from './jwt-secret';
       secret: getJwtSecret(),
       signOptions: { expiresIn: '7d' },
     }),
-    EmailModule,
+    SmsModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, PasswordResetService, LoginAttemptTracker, SessionService],
+  providers: [AuthService, JwtStrategy, PasswordResetService, LoginAttemptTracker, RecoveryAttemptTracker, SessionService],
   exports: [AuthService, JwtModule, SessionService],
 })
 export class AuthModule {}

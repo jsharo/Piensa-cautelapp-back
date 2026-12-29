@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { BrevoClient, BrevoError } from '@getbrevo/brevo';
-import { PasswordResetSender } from './password-reset-mailer';
+import { PasswordResetSender } from './password-reset-sender';
 
 function readEnv(name: string): string {
   return process.env[name]?.trim() ?? '';

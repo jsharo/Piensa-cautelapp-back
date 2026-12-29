@@ -149,29 +149,6 @@ export class AuthService {
     return this.passwordReset.resetPassword(telefono, code, newPassword);
   }
 
-  private async buildUsername(requested: string | undefined, email: string): Promise<string> {
-    const base = (requested?.trim().toLowerCase() || email.split('@')[0] || 'usuario')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9_]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 24) || 'usuario';
-
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const suffix = attempt === 0 ? '' : String(attempt + 1);
-      const candidate = `${base}${suffix}`.slice(0, 30);
-      if (candidate.length < 3) {
-        continue;
-      }
-      const exists = await this.prisma.usuario.findUnique({ where: { nombre_usuario: candidate } });
-      if (!exists) {
-        return candidate;
-      }
-    }
-
-    return `u${Date.now().toString().slice(-8)}`;
-  }
-
   private async findLoginUser(identificador: string) {
     if (!identificador) {
       return null;
