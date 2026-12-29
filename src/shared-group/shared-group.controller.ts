@@ -1,6 +1,13 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { SharedGroupService } from './shared-group.service';
 import { JwtAuthGuard } from '../auth/jwt.guard';
+import {
+  CreateGroupDto,
+  JoinGroupDto,
+  LeaveGroupDto,
+  RemoveMemberDto,
+  ShareDeviceDto,
+} from './dto/shared-group.dto';
 
 type AuthRequest = { user?: { id_usuario?: number } };
 
@@ -26,25 +33,13 @@ export class SharedGroupController {
   constructor(private readonly sharedGroupService: SharedGroupService) {}
 
   @Post('create')
-  async createGroup(
-    @Req() req: AuthRequest,
-    @Body('userId') userId: number,
-    @Body('name') name?: string,
-  ) {
-    return this.sharedGroupService.createGroup(requireSelf(req, userId), name);
+  async createGroup(@Req() req: AuthRequest, @Body() dto: CreateGroupDto) {
+    return this.sharedGroupService.createGroup(requireSelf(req, dto.userId), dto.name);
   }
 
   @Post('join')
-  async joinGroup(
-    @Req() req: AuthRequest,
-    @Body('userId') userId: string,
-    @Body('code') code: string,
-  ) {
-    const userIdNum = requireSelf(req, userId);
-    if (typeof code !== 'string' || code.trim().length === 0) {
-      throw new BadRequestException('Código de grupo inválido');
-    }
-    return this.sharedGroupService.joinGroupByCode(userIdNum, code);
+  async joinGroup(@Req() req: AuthRequest, @Body() dto: JoinGroupDto) {
+    return this.sharedGroupService.joinGroupByCode(requireSelf(req, dto.userId), dto.code);
   }
 
   @Get('my/:userId')
@@ -58,37 +53,23 @@ export class SharedGroupController {
   }
 
   @Post('leave')
-  async leaveGroup(
-    @Req() req: AuthRequest,
-    @Body('userId') userId: number,
-    @Body('groupId') groupId: number,
-  ) {
-    return this.sharedGroupService.leaveGroup(requireSelf(req, userId), groupId);
+  async leaveGroup(@Req() req: AuthRequest, @Body() dto: LeaveGroupDto) {
+    return this.sharedGroupService.leaveGroup(requireSelf(req, dto.userId), dto.groupId);
   }
 
   @Post('share-device')
-  async shareDevice(
-    @Req() req: AuthRequest,
-    @Body('groupId') groupId: number,
-    @Body('adultoId') adultoId: number,
-    @Body('userId') userId: number,
-  ) {
-    return this.sharedGroupService.shareDeviceWithGroup(groupId, adultoId, requireSelf(req, userId));
+  async shareDevice(@Req() req: AuthRequest, @Body() dto: ShareDeviceDto) {
+    return this.sharedGroupService.shareDeviceWithGroup(dto.groupId, dto.adultoId, requireSelf(req, dto.userId));
   }
 
   @Post('unshare-device')
-  async unshareDevice(
-    @Req() req: AuthRequest,
-    @Body('groupId') groupId: number,
-    @Body('adultoId') adultoId: number,
-    @Body('userId') userId: number,
-  ) {
-    return this.sharedGroupService.unshareDeviceFromGroup(groupId, adultoId, requireSelf(req, userId));
+  async unshareDevice(@Req() req: AuthRequest, @Body() dto: ShareDeviceDto) {
+    return this.sharedGroupService.unshareDeviceFromGroup(dto.groupId, dto.adultoId, requireSelf(req, dto.userId));
   }
 
   @Get('devices/:groupId')
-  async getGroupDevices(@Req() req: AuthRequest, @Param('groupId') groupId: string) {
-    return this.sharedGroupService.getSharedDevicesInGroup(this.parseGroupId(groupId), requireUser(req));
+  async getGroupDevices(@Req() req: AuthRequest, @Param('groupId', ParseIntPipe) groupId: number) {
+    return this.sharedGroupService.getSharedDevicesInGroup(groupId, requireUser(req));
   }
 
   @Get('my-shared-devices/:userId')
@@ -97,25 +78,22 @@ export class SharedGroupController {
   }
 
   @Post('remove-member')
-  async removeMember(
-    @Req() req: AuthRequest,
-    @Body('requesterId') requesterId: number,
-    @Body('groupId') groupId: number,
-    @Body('memberIdToRemove') memberIdToRemove: number,
-  ) {
-    return this.sharedGroupService.removeMember(requireSelf(req, requesterId), groupId, memberIdToRemove);
+  async removeMember(@Req() req: AuthRequest, @Body() dto: RemoveMemberDto) {
+    return this.sharedGroupService.removeMember(requireSelf(req, dto.requesterId), dto.groupId, dto.memberIdToRemove);
   }
 
   @Get('members/:groupId')
-  async getGroupMembers(@Req() req: AuthRequest, @Param('groupId') groupId: string) {
-    return this.sharedGroupService.getGroupMembers(this.parseGroupId(groupId), requireUser(req));
+  async getGroupMembers(@Req() req: AuthRequest, @Param('groupId', ParseIntPipe) groupId: number) {
+    return this.sharedGroupService.getGroupMembers(groupId, requireUser(req));
   }
 
-  private parseGroupId(groupId: string): number {
-    const id = Number(groupId);
-    if (!Number.isInteger(id) || id <= 0) {
-      throw new BadRequestException('Identificador de grupo inválido');
-    }
-    return id;
+  @Get(':groupId/mis-dispositivos')
+  async getMyDevicesInGroup(@Req() req: AuthRequest, @Param('groupId', ParseIntPipe) groupId: number) {
+    return this.sharedGroupService.getMyDevicesInGroup(groupId, requireUser(req));
+  }
+
+  @Get(':groupId')
+  async getGroupDetail(@Req() req: AuthRequest, @Param('groupId', ParseIntPipe) groupId: number) {
+    return this.sharedGroupService.getGroupDetail(groupId, requireUser(req));
   }
 }

@@ -226,15 +226,22 @@ export class DeviceService {
       rssi: dto.rssi,
       userId: dto.userId,
     });
-    if (dto.userId) {
-      this.deviceEventsService.emitDeviceConnection({
-        deviceId: dto.deviceId,
-        userId: parseInt(dto.userId, 10),
-        ssid: dto.ssid,
-        ip: dto.ip,
-        rssi: dto.rssi || 0,
-        status: 'connected',
-      });
+    const linked = await this.prisma.adultoMayor.findUnique({
+      where: { id_dispositivo: dto.deviceId },
+      select: { id_adulto: true },
+    });
+    if (linked) {
+      const userIds = await this.access.caregiverIdsForAdult(linked.id_adulto);
+      for (const userId of userIds) {
+        this.deviceEventsService.emitDeviceConnection({
+          deviceId: dto.deviceId,
+          userId,
+          ssid: dto.ssid,
+          ip: dto.ip,
+          rssi: dto.rssi || 0,
+          status: 'connected',
+        });
+      }
     }
     return {
       success: true,

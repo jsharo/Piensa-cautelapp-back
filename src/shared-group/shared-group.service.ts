@@ -15,6 +15,16 @@ const publicUserSelect = {
   },
 };
 
+const groupInclude = {
+  miembros: { include: { usuario: publicUserSelect } },
+  dispositivos: { include: { adulto: { include: { dispositivo: true } } } },
+} as const;
+
+type GroupRecord = Prisma.GrupoGetPayload<{ include: typeof groupInclude }>;
+type SharedRecord = Prisma.GrupoDispositivoGetPayload<{
+  include: { adulto: { include: { dispositivo: true } } };
+}>;
+
 @Injectable()
 export class SharedGroupService {
   constructor(
@@ -23,23 +33,35 @@ export class SharedGroupService {
   ) {}
 
   async createGroup(userId: number, name?: string) {
-    const code = randomBytes(4).toString('hex');
-    const group = await this.prisma.grupo.create({
-      data: {
-        nombre: name,
-        codigo_invitacion: code,
-        id_usuario_creador: userId,
-        miembros: {
-          create: { id_usuario: userId, id_usuario_invito: null },
-        },
-      },
-    });
-    return this.groupWithMembers(group.id_grupo);
+    const nombre = this.normalizeName(name);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const code = randomBytes(4).toString('hex');
+      try {
+        const group = await this.prisma.grupo.create({
+          data: {
+            nombre,
+            codigo_invitacion: code,
+            id_usuario_creador: userId,
+            miembros: {
+              create: { id_usuario: userId, id_usuario_invito: null },
+            },
+          },
+        });
+        return this.groupWithMembers(group.id_grupo, userId);
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && attempt < 4) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new ConflictException('No se pudo generar un código de invitación único');
   }
 
   async joinGroupByCode(userId: number, code: string) {
+    const normalized = this.normalizeCode(code);
     const group = await this.prisma.grupo.findUnique({
-      where: { codigo_invitacion: code },
+      where: { codigo_invitacion: normalized },
       include: { miembros: true },
     });
     if (!group) {
@@ -48,7 +70,7 @@ export class SharedGroupService {
 
     const alreadyMember = group.miembros.some((member) => member.id_usuario === userId);
     if (alreadyMember) {
-      return this.groupWithMembers(group.id_grupo);
+      return this.groupWithMembers(group.id_grupo, userId);
     }
 
     try {
@@ -61,25 +83,33 @@ export class SharedGroupService {
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        return this.groupWithMembers(group.id_grupo);
+        return this.groupWithMembers(group.id_grupo, userId);
       }
       throw error;
     }
 
-    return this.groupWithMembers(group.id_grupo);
+    return this.groupWithMembers(group.id_grupo, userId);
   }
 
   async getGroupByUser(userId: number) {
     const groups = await this.prisma.grupo.findMany({
       where: { miembros: { some: { id_usuario: userId } } },
-      include: this.groupInclude(),
+      include: groupInclude,
+      orderBy: { created_at: 'desc' },
     });
-    return groups.map((group) => this.toLegacyGroup(group));
+    return groups.map((group) => this.toLegacyGroup(group, userId));
+  }
+
+  async getGroupDetail(groupId: number, userId: number) {
+    await this.assertMember(groupId, userId);
+    const group = await this.groupWithMembers(groupId, userId);
+    if (!group) throw new NotFoundException('Grupo no encontrado');
+    return group;
   }
 
   async getGroupByCode(code: string) {
     const group = await this.prisma.grupo.findUnique({
-      where: { codigo_invitacion: code },
+      where: { codigo_invitacion: this.normalizeCode(code) },
       include: { _count: { select: { miembros: true } } },
     });
     if (!group) {
@@ -98,6 +128,7 @@ export class SharedGroupService {
   async leaveGroup(userId: number, groupId: number) {
     const group = await this.prisma.grupo.findUnique({ where: { id_grupo: groupId } });
     if (!group) throw new NotFoundException('Grupo no encontrado');
+    await this.assertMember(groupId, userId);
 
     if (group.id_usuario_creador === userId) {
       const successor = await this.prisma.grupoMiembro.findFirst({
@@ -108,20 +139,24 @@ export class SharedGroupService {
         await this.prisma.grupo.delete({ where: { id_grupo: groupId } });
         return { message: 'Grupo eliminado exitosamente' };
       }
-      await this.prisma.$transaction([
-        this.prisma.grupo.update({
+      await this.prisma.$transaction(async (tx) => {
+        await this.unshareOwnedDevices(tx, groupId, userId);
+        await tx.grupo.update({
           where: { id_grupo: groupId },
           data: { id_usuario_creador: successor.id_usuario },
-        }),
-        this.prisma.grupoMiembro.delete({
+        });
+        await tx.grupoMiembro.delete({
           where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
-        }),
-      ]);
+        });
+      });
       return { message: 'Saliste del grupo y el creador pasó a otro miembro' };
     }
 
-    await this.prisma.grupoMiembro.deleteMany({
-      where: { id_grupo: groupId, id_usuario: userId },
+    await this.prisma.$transaction(async (tx) => {
+      await this.unshareOwnedDevices(tx, groupId, userId);
+      await tx.grupoMiembro.delete({
+        where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
+      });
     });
     return { message: 'Has salido del grupo exitosamente' };
   }
@@ -132,6 +167,7 @@ export class SharedGroupService {
       include: { miembros: true },
     });
     if (!group) throw new NotFoundException('Grupo no encontrado');
+    await this.assertMember(groupId, requesterId);
     if (group.id_usuario_creador !== requesterId) {
       throw new ForbiddenException('Solo el creador del grupo puede expulsar miembros');
     }
@@ -142,8 +178,11 @@ export class SharedGroupService {
     if (!memberExists) {
       throw new NotFoundException('El usuario no es miembro del grupo');
     }
-    await this.prisma.grupoMiembro.deleteMany({
-      where: { id_grupo: groupId, id_usuario: memberIdToRemove },
+    await this.prisma.$transaction(async (tx) => {
+      await this.unshareOwnedDevices(tx, groupId, memberIdToRemove);
+      await tx.grupoMiembro.delete({
+        where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: memberIdToRemove } },
+      });
     });
     return { message: 'Miembro expulsado exitosamente', removedUserId: memberIdToRemove };
   }
@@ -164,6 +203,7 @@ export class SharedGroupService {
         invited_by: member.id_usuario_invito,
         joined_at: member.unido_en,
         is_creator: member.id_usuario === group.id_usuario_creador,
+        role: member.id_usuario === group.id_usuario_creador ? 'CREADOR' : 'MIEMBRO',
         user: {
           ...member.usuario,
           imagen: member.usuario.foto_url,
@@ -194,6 +234,7 @@ export class SharedGroupService {
   }
 
   async unshareDeviceFromGroup(groupId: number, adultoId: number, userId: number) {
+    await this.assertMember(groupId, userId);
     const sharedDevice = await this.prisma.grupoDispositivo.findUnique({
       where: { id_grupo_id_adulto: { id_grupo: groupId, id_adulto: adultoId } },
     });
@@ -212,6 +253,37 @@ export class SharedGroupService {
       include: { adulto: { include: { dispositivo: true } } },
     });
     return rows.map((row) => this.toLegacyShared(row));
+  }
+
+  async getMyDevicesInGroup(groupId: number, userId: number) {
+    await this.assertMember(groupId, userId);
+    const owned = await this.prisma.adultoMayor.findMany({
+      where: { id_usuario_propietario: userId },
+      include: { dispositivo: true },
+      orderBy: { nombre: 'asc' },
+    });
+    const shared = await this.prisma.grupoDispositivo.findMany({
+      where: {
+        id_grupo: groupId,
+        id_adulto: { in: owned.map((adult) => adult.id_adulto) },
+      },
+      select: { id_adulto: true, compartido_en: true },
+    });
+    const sharedByAdult = new Map(shared.map((row) => [row.id_adulto, row.compartido_en]));
+    return {
+      group_id: groupId,
+      dispositivos: owned.map((adult) => ({
+        id_adulto: adult.id_adulto,
+        nombre: adult.nombre,
+        fecha_nacimiento: adult.fecha_nacimiento,
+        afeccion: adult.afeccion,
+        foto_url: adult.foto_url,
+        id_dispositivo: adult.id_dispositivo,
+        dispositivo: adult.dispositivo,
+        compartido: sharedByAdult.has(adult.id_adulto),
+        compartido_en: sharedByAdult.get(adult.id_adulto) ?? null,
+      })),
+    };
   }
 
   async getMySharedDevices(userId: number) {
@@ -241,44 +313,68 @@ export class SharedGroupService {
     }
   }
 
-  private groupInclude() {
-    return {
-      miembros: { include: { usuario: publicUserSelect } },
-      dispositivos: { include: { adulto: { include: { dispositivo: true } } } },
-    } as const;
+  private async unshareOwnedDevices(tx: Prisma.TransactionClient, groupId: number, userId: number) {
+    await tx.grupoDispositivo.deleteMany({
+      where: {
+        id_grupo: groupId,
+        adulto: { id_usuario_propietario: userId },
+      },
+    });
   }
 
-  private async groupWithMembers(groupId: number) {
+  private normalizeName(name?: string) {
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    if (!trimmed) return 'Mi grupo';
+    if (trimmed.length > 80) {
+      throw new BadRequestException('El nombre del grupo no puede superar 80 caracteres');
+    }
+    return trimmed;
+  }
+
+  private normalizeCode(code: string) {
+    const normalized = code.trim().toLowerCase();
+    if (!/^[0-9a-f]{8}$/.test(normalized)) {
+      throw new BadRequestException('Código de grupo inválido');
+    }
+    return normalized;
+  }
+
+  private async groupWithMembers(groupId: number, userId: number) {
     const group = await this.prisma.grupo.findUnique({
       where: { id_grupo: groupId },
-      include: this.groupInclude(),
+      include: groupInclude,
     });
-    return group ? this.toLegacyGroup(group) : null;
+    return group ? this.toLegacyGroup(group, userId) : null;
   }
 
-  private toLegacyGroup(group: any) {
+  private toLegacyGroup(group: GroupRecord, userId: number) {
+    const isCreator = group.id_usuario_creador === userId;
     return {
       id: group.id_grupo,
       name: group.nombre,
       code: group.codigo_invitacion,
       created_by: group.id_usuario_creador,
       created_at: group.created_at,
-      members: group.miembros.map((member: any) => ({
+      role: isCreator ? 'CREADOR' : 'MIEMBRO',
+      is_creator: isCreator,
+      members: group.miembros.map((member) => ({
         id: `${member.id_grupo}-${member.id_usuario}`,
         group_id: member.id_grupo,
         user_id: member.id_usuario,
         invited_by: member.id_usuario_invito,
         joined_at: member.unido_en,
+        is_creator: member.id_usuario === group.id_usuario_creador,
+        role: member.id_usuario === group.id_usuario_creador ? 'CREADOR' : 'MIEMBRO',
         user: {
           ...member.usuario,
           imagen: member.usuario.foto_url,
         },
       })),
-      sharedDevices: group.dispositivos.map((item: any) => this.toLegacyShared(item)),
+      sharedDevices: group.dispositivos.map((item) => this.toLegacyShared(item)),
     };
   }
 
-  private toLegacyShared(row: any) {
+  private toLegacyShared(row: SharedRecord) {
     return {
       id: `${row.id_grupo}-${row.id_adulto}`,
       group_id: row.id_grupo,
