@@ -109,6 +109,8 @@ model Alerta {
 
   @@index([id_adulto, creada_en(sort: Desc)])
   @@index([creada_en(sort: Desc)])
+  @@index([tipo, creada_en(sort: Desc)])
+  @@index([estado])
   @@index([id_usuario_atiende])
   @@map("alerta")
 }

@@ -1,6 +1,5 @@
 import { IsString, IsOptional, IsDateString, IsNumber, IsIn } from 'class-validator';
 
-// Alineado al modelo Prisma `Notificaciones`
 export class CreateNotificationDto {
   @IsNumber()
   id_adulto!: number;

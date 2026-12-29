@@ -64,7 +64,6 @@ export class DeviceEventsService {
    * Emite un evento de notificación
    */
   emitNotification(event: NotificationEvent) {
-    console.log('[DeviceEventsService] Emitiendo evento de notificación:', event);
     this.notificationSubject.next(event);
   }
 

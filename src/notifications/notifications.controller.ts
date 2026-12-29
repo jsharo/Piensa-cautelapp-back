@@ -39,6 +39,16 @@ export class NotificationsController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('calendar')
+  calendar(
+    @Req() req: { user: { id_usuario: number } },
+    @Query('anio') anio?: string,
+    @Query('mes') mes?: string,
+  ) {
+    return this.notificationsService.calendarDays(req.user.id_usuario, Number(anio), Number(mes));
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get(':id')
   findOne(@Req() req: { user: { id_usuario: number } }, @Param('id') id: string) {
     return this.notificationsService.findOneForUser(req.user.id_usuario, +id);

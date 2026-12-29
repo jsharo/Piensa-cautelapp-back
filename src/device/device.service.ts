@@ -335,7 +335,7 @@ export class DeviceService {
     const alerta = await this.notifications.createDeviceAlert({
       adultId: adulto.id_adulto,
       tipo: TipoAlerta.EMERGENCIA,
-      mensaje: `${adulto.nombre} necesita asistencia de inmediato.`,
+      mensaje: `${adulto.nombre} se ha caído.`,
       pulso: dto.bpm,
     });
     await this.emitAlert(adulto.id_adulto, adulto.nombre, alerta.id_alerta, 'EMERGENCIA', alerta.mensaje || '', dto.bpm);

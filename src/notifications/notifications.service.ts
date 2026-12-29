@@ -1,11 +1,18 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { EstadoAlerta, TipoAlerta } from '@prisma/client';
 import { CreateNotificationDto } from './dto/create-notification.dto';
-import { UpdateNotificationDto } from './dto/update-notification.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
 import { FirebaseService } from '../firebase/firebase.service';
 import { CareAccessService } from '../access/care-access.service';
+import { DeviceEventsService } from '../device/device-events.service';
+import { alertMessage, displayAlertMessage } from './alert-message';
+import { guayaquilDayKey, guayaquilMonthRange } from './guayaquil-range';
+
+const alertInclude = {
+  adulto: { include: { dispositivo: true } },
+  atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
+} as const;
 
 @Injectable()
 export class NotificationsService {
@@ -15,22 +22,27 @@ export class NotificationsService {
     private prisma: PrismaService,
     private firebaseService: FirebaseService,
     private access: CareAccessService,
+    private events: DeviceEventsService,
   ) {}
 
   async create(userId: number, createNotificationDto: CreateNotificationDto) {
     await this.access.assertCanViewAdult(userId, createNotificationDto.id_adulto);
     const tipo = createNotificationDto.tipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
+    const adult = await this.prisma.adultoMayor.findUnique({
+      where: { id_adulto: createNotificationDto.id_adulto },
+      select: { nombre: true },
+    });
     const notification = await this.prisma.alerta.create({
       data: {
         id_adulto: createNotificationDto.id_adulto,
         tipo,
         pulso: createNotificationDto.pulso,
-        mensaje: createNotificationDto.mensaje,
+        mensaje: createNotificationDto.mensaje?.trim() || alertMessage(tipo, adult?.nombre || 'Adulto mayor'),
         creada_en: createNotificationDto.fecha_hora ? new Date(createNotificationDto.fecha_hora) : new Date(),
       },
-      include: { adulto: { include: { dispositivo: true } } },
+      include: alertInclude,
     });
-    await this.notifyCaregivers(notification.id_adulto, notification);
+    await this.publishAlert(notification, false);
     return this.toLegacy(notification);
   }
 
@@ -54,23 +66,37 @@ export class NotificationsService {
             }
           : {}),
       },
-      include: {
-        adulto: { include: { dispositivo: true } },
-        atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
-      },
+      include: alertInclude,
       orderBy: { creada_en: 'desc' },
-      take: 100,
+      take: 200,
     });
     return rows.map((row) => this.toLegacy(row));
+  }
+
+  async calendarDays(userId: number, year: number, month: number) {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+      throw new BadRequestException('Indica un año y un mes válidos');
+    }
+    const adultIds = await this.access.visibleAdultIds(userId);
+    if (adultIds.length === 0) {
+      return { zona: 'America/Guayaquil', dias: [] as string[] };
+    }
+    const range = guayaquilMonthRange(year, month);
+    const rows = await this.prisma.alerta.findMany({
+      where: {
+        id_adulto: { in: adultIds },
+        creada_en: { gte: range.desde, lt: range.hasta },
+      },
+      select: { creada_en: true },
+    });
+    const dias = [...new Set(rows.map((row) => guayaquilDayKey(row.creada_en)))].sort();
+    return { zona: 'America/Guayaquil', dias };
   }
 
   async findOneForUser(userId: number, id: number) {
     const notification = await this.prisma.alerta.findUnique({
       where: { id_alerta: id },
-      include: {
-        adulto: { include: { dispositivo: true } },
-        atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
-      },
+      include: alertInclude,
     });
     if (!notification) {
       throw new NotFoundException(`Alerta con ID ${id} no encontrada`);
@@ -97,7 +123,9 @@ export class NotificationsService {
     if (updated.count === 0) {
       throw new BadRequestException('Esta alerta ya está siendo atendida');
     }
-    return this.findOneForUser(userId, id);
+    const notification = await this.findOneForUser(userId, id);
+    await this.publishStatus(current.id_adulto, id, 'ATENDIENDO');
+    return notification;
   }
 
   async finalize(userId: number, id: number, estadoPaciente?: string) {
@@ -105,6 +133,7 @@ export class NotificationsService {
     if (!current) {
       throw new NotFoundException('Alerta no encontrada');
     }
+    await this.access.assertCanViewAdult(userId, current.id_adulto);
     if (current.id_usuario_atiende !== userId) {
       throw new ForbiddenException('Solo quien atiende puede finalizar la alerta');
     }
@@ -125,7 +154,9 @@ export class NotificationsService {
     if (updated.count === 0) {
       throw new BadRequestException('La alerta no se puede finalizar');
     }
-    return this.findOneForUser(userId, id);
+    const notification = await this.findOneForUser(userId, id);
+    await this.publishStatus(current.id_adulto, id, 'FINALIZADO');
+    return notification;
   }
 
   async processESP32Webhook(dto: ESP32WebhookDto) {
@@ -144,21 +175,17 @@ export class NotificationsService {
     const resolvedTipo =
       dto.tipo ?? (dto.tipo_alerta === 'manual' ? 'AYUDA' : 'EMERGENCIA');
     const tipo = resolvedTipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
-    const mensaje =
-      tipo === TipoAlerta.AYUDA
-        ? `${adulto.nombre} necesita ayuda.`
-        : `${adulto.nombre} necesita asistencia de inmediato.`;
 
     const notification = await this.prisma.alerta.create({
       data: {
         id_adulto: adulto.id_adulto,
         tipo,
-        mensaje,
+        mensaje: alertMessage(tipo, adulto.nombre),
         creada_en: dto.fecha_hora ? new Date(dto.fecha_hora) : new Date(),
       },
-      include: { adulto: { include: { dispositivo: true } } },
+      include: alertInclude,
     });
-    await this.notifyCaregivers(adulto.id_adulto, notification);
+    await this.publishAlert(notification, false);
     return { success: true, id_notificacion: notification.id_alerta };
   }
 
@@ -177,10 +204,43 @@ export class NotificationsService {
         pulso: params.pulso,
         spo2: params.spo2,
       },
-      include: { adulto: { include: { dispositivo: true } } },
+      include: alertInclude,
     });
     await this.notifyCaregivers(params.adultId, notification);
     return notification;
+  }
+
+  private async publishAlert(
+    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; mensaje: string | null; adulto?: { nombre: string } | null },
+    statusOnly: boolean,
+  ) {
+    await this.notifyCaregivers(notification.id_adulto, notification);
+    const userIds = await this.access.caregiverIdsForAdult(notification.id_adulto);
+    const adultName = notification.adulto?.nombre || 'Adulto mayor';
+    for (const userId of userIds) {
+      this.events.emitNotification({
+        id_notificacion: notification.id_alerta,
+        userId,
+        tipo: statusOnly ? 'ALERT_UPDATED' : notification.tipo,
+        usuario: adultName,
+        mensaje: displayAlertMessage(notification.tipo, adultName, notification.mensaje),
+        fecha_hora: new Date().toISOString(),
+      });
+    }
+  }
+
+  private async publishStatus(adultId: number, alertId: number, estado: string) {
+    const userIds = await this.access.caregiverIdsForAdult(adultId);
+    for (const userId of userIds) {
+      this.events.emitNotification({
+        id_notificacion: alertId,
+        userId,
+        tipo: 'ALERT_UPDATED',
+        usuario: '',
+        mensaje: estado,
+        fecha_hora: new Date().toISOString(),
+      });
+    }
   }
 
   private async notifyCaregivers(adultoId: number, notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null }) {
@@ -195,10 +255,10 @@ export class NotificationsService {
     }
   }
 
-  private async sendFCMToUsers(users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>, notification: any) {
+  private async sendFCMToUsers(users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>, notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null }) {
     const tokensToSend = users
       .filter((user) => user.fcm_token)
-      .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario, nombre: user.nombre }));
+      .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario }));
     if (tokensToSend.length === 0) {
       return;
     }
@@ -206,9 +266,7 @@ export class NotificationsService {
     const tipo = notification.tipo;
     const adultoNombre = notification.adulto?.nombre || 'Adulto Mayor';
     const title = tipo === 'AYUDA' ? 'AYUDA' : 'EMERGENCIA';
-    const body = tipo === 'AYUDA'
-      ? `${adultoNombre} necesita ayuda.`
-      : `${adultoNombre} necesita asistencia de inmediato.`;
+    const body = alertMessage(tipo, adultoNombre);
 
     const response = await this.firebaseService.sendMulticastNotification(
       tokensToSend.map((item) => item.token),
@@ -238,7 +296,29 @@ export class NotificationsService {
     }
   }
 
-  private toLegacy(row: any) {
+  private toLegacy(row: {
+    id_alerta: number;
+    id_adulto: number;
+    tipo: TipoAlerta;
+    estado: EstadoAlerta;
+    creada_en: Date;
+    pulso: number | null;
+    spo2: number | null;
+    mensaje: string | null;
+    atendiendo_en: Date | null;
+    finalizada_en: Date | null;
+    estado_paciente: string | null;
+    atiende: { id_usuario: number; nombre: string; especialidad: string | null } | null;
+    adulto: {
+      id_adulto: number;
+      nombre: string;
+      fecha_nacimiento: Date;
+      afeccion: string | null;
+      foto_url: string | null;
+      dispositivo: unknown;
+    } | null;
+  }) {
+    const adultName = row.adulto?.nombre || 'Adulto mayor';
     return {
       id_notificacion: row.id_alerta,
       id_alerta: row.id_alerta,
@@ -249,7 +329,7 @@ export class NotificationsService {
       creada_en: row.creada_en,
       pulso: row.pulso,
       spo2: row.spo2,
-      mensaje: row.mensaje,
+      mensaje: displayAlertMessage(row.tipo, adultName, row.mensaje),
       atendiendo_en: row.atendiendo_en,
       finalizada_en: row.finalizada_en,
       estado_paciente: row.estado_paciente,
@@ -262,7 +342,6 @@ export class NotificationsService {
             afeccion: row.adulto.afeccion,
             foto_url: row.adulto.foto_url,
             dispositivo: row.adulto.dispositivo,
-            sharedInGroups: [],
           }
         : undefined,
     };
