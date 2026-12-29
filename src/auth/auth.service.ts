@@ -8,7 +8,6 @@ import { LoginDto } from './dto/login.dto';
 import { LoginAttemptTracker } from './login-attempt.tracker';
 import { PasswordResetService } from './password-reset.service';
 import { normalizeEmail } from './normalize-email';
-import { resolveCuidadorRoleId } from './cuidador-role';
 import { SessionService } from './session.service';
 
 const SESSION_TTL = '7d';
@@ -18,13 +17,13 @@ const DUMMY_PASSWORD_HASH = '$2b$10$vdAScm0hNN9eKZoMx6MjouDv8DGF3bLssmfNKYjFlph6
 type PublicUser = {
   id_usuario: number;
   nombre: string;
+  nombre_usuario: string;
   email: string;
-  email_recuperacion: string | null;
-  imagen: string | null;
-  id_rol: number;
+  telefono: string;
+  especialidad: string | null;
+  foto_url: string | null;
   created_at: Date;
   updated_at: Date;
-  rol: { id_rol: number; nombre_rol: string; descripcion: string | null } | null;
 };
 
 @Injectable()
@@ -39,37 +38,40 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     const email = normalizeEmail(dto.email);
+    const nombreUsuario = dto.nombre_usuario.trim().toLowerCase();
+    const telefono = dto.telefono.trim();
+
     const existing = await this.prisma.usuario.findFirst({
-      where: { email: { equals: email, mode: 'insensitive' } },
+      where: {
+        OR: [
+          { email: { equals: email, mode: 'insensitive' } },
+          { nombre_usuario: nombreUsuario },
+          { telefono },
+        ],
+      },
     });
     if (existing) {
-      throw new ConflictException('Email ya registrado');
+      throw new ConflictException('El correo, usuario o teléfono ya está registrado');
     }
 
     const hash = await bcrypt.hash(dto.contrasena, 10);
-    const roleId = await resolveCuidadorRoleId(this.prisma);
 
     try {
       const user = await this.prisma.usuario.create({
         data: {
           nombre: dto.nombre.trim(),
+          nombre_usuario: nombreUsuario,
           email,
+          telefono,
+          especialidad: dto.especialidad?.trim() || null,
           contrasena: hash,
-          id_rol: roleId,
         },
-        include: { rol: true },
       });
-      const token = await this.signToken(
-        user.id_usuario,
-        user.email,
-        user.rol?.nombre_rol,
-        user.token_version,
-        SESSION_TTL,
-      );
+      const token = await this.signToken(user.id_usuario, user.email, user.token_version, SESSION_TTL);
       return { user: this.toPublicUser(user), access_token: token, expires_in: SESSION_TTL };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Email ya registrado');
+        throw new ConflictException('El correo, usuario o teléfono ya está registrado');
       }
       throw error;
     }
@@ -81,10 +83,7 @@ export class AuthService {
     let outcome: 'success' | 'failure' | 'cancel' = 'cancel';
     try {
       const user = await this.findLoginUser(email);
-      const passwordMatches = await bcrypt.compare(
-        dto.contrasena,
-        user?.contrasena ?? DUMMY_PASSWORD_HASH,
-      );
+      const passwordMatches = await bcrypt.compare(dto.contrasena, user?.contrasena ?? DUMMY_PASSWORD_HASH);
       if (!user || !passwordMatches) {
         outcome = 'failure';
         throw new UnauthorizedException('Credenciales inválidas');
@@ -97,13 +96,12 @@ export class AuthService {
       const token = await this.signToken(
         user.id_usuario,
         user.email,
-        user.rol?.nombre_rol,
         user.token_version,
         expiresIn,
         session.id,
       );
       return {
-        user: this.toPublicUser({ ...user, imagen: null }),
+        user: this.toPublicUser(user),
         access_token: token,
         expires_in: expiresIn,
       };
@@ -123,10 +121,7 @@ export class AuthService {
   }
 
   async me(userId: number) {
-    const user = await this.prisma.usuario.findUnique({
-      where: { id_usuario: userId },
-      include: { rol: true },
-    });
+    const user = await this.prisma.usuario.findUnique({ where: { id_usuario: userId } });
     if (!user) {
       throw new UnauthorizedException('Usuario no encontrado. Token inválido o usuario eliminado.');
     }
@@ -146,25 +141,12 @@ export class AuthService {
   }
 
   private async findLoginUser(email: string) {
-    const select = {
-      id_usuario: true,
-      nombre: true,
-      email: true,
-      email_recuperacion: true,
-      contrasena: true,
-      id_rol: true,
-      token_version: true,
-      created_at: true,
-      updated_at: true,
-      rol: { select: { id_rol: true, nombre_rol: true, descripcion: true } },
-    } as const;
-    const exact = await this.prisma.usuario.findUnique({ where: { email }, select });
+    const exact = await this.prisma.usuario.findUnique({ where: { email } });
     if (exact) {
       return exact;
     }
     const matches = await this.prisma.usuario.findMany({
       where: { email: { equals: email, mode: 'insensitive' } },
-      select,
       take: 2,
     });
     return matches.length === 1 ? matches[0] : null;
@@ -173,7 +155,6 @@ export class AuthService {
   private async signToken(
     sub: number,
     email: string,
-    role: string | undefined,
     tokenVersion: number,
     expiresIn: string,
     sessionId?: string,
@@ -181,7 +162,6 @@ export class AuthService {
     const payload = {
       id_usuario: sub,
       email,
-      role,
       tv: tokenVersion,
       ...(sessionId ? { sid: sessionId } : {}),
     };
@@ -193,19 +173,13 @@ export class AuthService {
     return {
       id_usuario: user.id_usuario,
       nombre: user.nombre,
+      nombre_usuario: user.nombre_usuario,
       email: user.email,
-      email_recuperacion: user.email_recuperacion,
-      imagen: user.imagen,
-      id_rol: user.id_rol,
+      telefono: user.telefono,
+      especialidad: user.especialidad,
+      foto_url: user.foto_url,
       created_at: user.created_at,
       updated_at: user.updated_at,
-      rol: user.rol
-        ? {
-            id_rol: user.rol.id_rol,
-            nombre_rol: user.rol.nombre_rol,
-            descripcion: user.rol.descripcion,
-          }
-        : null,
     };
   }
 }

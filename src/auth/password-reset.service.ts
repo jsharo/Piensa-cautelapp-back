@@ -12,13 +12,13 @@ import { SessionService } from './session.service';
 const CODE_TTL_MS = 15 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
-const GENERIC_MESSAGE = 'Si el correo está registrado para recuperación, enviaremos un código de verificación.';
+const GENERIC_MESSAGE = 'Si el correo está registrado, enviaremos un código de verificación.';
 const INVALID_CODE_MESSAGE = 'Código inválido o expirado';
 
 type ResetRow = {
-  email: string;
+  id_usuario: number;
   code: string;
-  expiresAt: Date;
+  expires_at: Date;
   attempts: number;
 };
 
@@ -39,27 +39,26 @@ export class PasswordResetService {
 
     const normalized = normalizeEmail(email);
     const users = await this.prisma.usuario.findMany({
-      where: { email_recuperacion: { equals: normalized, mode: 'insensitive' } },
+      where: { email: { equals: normalized, mode: 'insensitive' } },
       take: 2,
     });
     const user = users.length === 1 ? users[0] : null;
-    if (!user?.email_recuperacion) {
+    if (!user) {
       return { message: GENERIC_MESSAGE };
     }
 
-    const canonical = normalizeEmail(user.email_recuperacion);
     const code = randomInt(100000, 1000000).toString();
-    const codeHash = this.hashCode(canonical, code);
+    const codeHash = this.hashCode(user.id_usuario, code);
     const now = Date.now();
     const expiresAt = new Date(now + CODE_TTL_MS);
 
     const issued = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
-        INSERT INTO "PasswordReset" ("email", "code", "expiresAt", "attempts")
-        VALUES (${canonical}, ${codeHash}, ${expiresAt}, 0)
-        ON CONFLICT ("email") DO NOTHING
+        INSERT INTO "password_reset" ("id_usuario", "code", "expires_at", "attempts")
+        VALUES (${user.id_usuario}, ${codeHash}, ${expiresAt}, 0)
+        ON CONFLICT ("id_usuario") DO NOTHING
       `;
-      const existing = await this.lockRow(tx, canonical);
+      const existing = await this.lockRow(tx, user.id_usuario);
       if (!existing) {
         return false;
       }
@@ -67,22 +66,22 @@ export class PasswordResetService {
         return true;
       }
 
-      const expiry = new Date(existing.expiresAt).getTime();
+      const expiry = new Date(existing.expires_at).getTime();
       if (expiry > now) {
         const ageMs = CODE_TTL_MS - (expiry - now);
         if (existing.attempts >= MAX_ATTEMPTS || ageMs < RESEND_COOLDOWN_MS) {
           return false;
         }
         await tx.passwordReset.update({
-          where: { email: canonical },
-          data: { code: codeHash, expiresAt, attempts: existing.attempts },
+          where: { id_usuario: user.id_usuario },
+          data: { code: codeHash, expires_at: expiresAt, attempts: existing.attempts },
         });
         return true;
       }
 
       await tx.passwordReset.update({
-        where: { email: canonical },
-        data: { code: codeHash, expiresAt, attempts: 0 },
+        where: { id_usuario: user.id_usuario },
+        data: { code: codeHash, expires_at: expiresAt, attempts: 0 },
       });
       return true;
     });
@@ -91,9 +90,11 @@ export class PasswordResetService {
       return { message: GENERIC_MESSAGE };
     }
 
-    const sent = await this.mailer.sendPasswordResetEmail(canonical, code, user.nombre);
+    const sent = await this.mailer.sendPasswordResetEmail(user.email, code, user.nombre);
     if (!sent) {
-      await this.prisma.passwordReset.deleteMany({ where: { email: canonical, code: codeHash } });
+      await this.prisma.passwordReset.deleteMany({
+        where: { id_usuario: user.id_usuario, code: codeHash },
+      });
     }
 
     return { message: GENERIC_MESSAGE };
@@ -118,23 +119,15 @@ export class PasswordResetService {
         return false;
       }
 
-      const users = await tx.usuario.findMany({
-        where: { email_recuperacion: { equals: result.email, mode: 'insensitive' } },
-        take: 2,
-      });
-      if (users.length !== 1) {
-        return false;
-      }
-
-      await tx.passwordReset.delete({ where: { email: result.email } });
+      await tx.passwordReset.delete({ where: { id_usuario: result.id_usuario } });
       await tx.usuario.update({
-        where: { id_usuario: users[0].id_usuario },
+        where: { id_usuario: result.id_usuario },
         data: {
           contrasena: passwordHash,
           token_version: { increment: 1 },
         },
       });
-      await this.sessions.revokeAll(users[0].id_usuario, tx);
+      await this.sessions.revokeAll(result.id_usuario, tx);
       return true;
     });
 
@@ -148,44 +141,52 @@ export class PasswordResetService {
     tx: Prisma.TransactionClient,
     email: string,
     code: string,
-  ): Promise<{ ok: true; email: string } | { ok: false }> {
-    const record = await this.lockRow(tx, normalizeEmail(email));
+  ): Promise<{ ok: true; id_usuario: number } | { ok: false }> {
+    const users = await tx.usuario.findMany({
+      where: { email: { equals: normalizeEmail(email), mode: 'insensitive' } },
+      take: 2,
+    });
+    if (users.length !== 1) {
+      return { ok: false };
+    }
+
+    const record = await this.lockRow(tx, users[0].id_usuario);
     if (!record) {
       return { ok: false };
     }
-    if (new Date(record.expiresAt).getTime() <= Date.now()) {
-      await tx.passwordReset.delete({ where: { email: record.email } });
+    if (new Date(record.expires_at).getTime() <= Date.now()) {
+      await tx.passwordReset.delete({ where: { id_usuario: record.id_usuario } });
       return { ok: false };
     }
     if (record.attempts >= MAX_ATTEMPTS) {
       return { ok: false };
     }
-    if (!this.codesMatch(record.code, record.email, code)) {
+    if (!this.codesMatch(record.code, record.id_usuario, code)) {
       await tx.passwordReset.update({
-        where: { email: record.email },
+        where: { id_usuario: record.id_usuario },
         data: { attempts: { increment: 1 } },
       });
       return { ok: false };
     }
-    return { ok: true, email: record.email };
+    return { ok: true, id_usuario: record.id_usuario };
   }
 
-  private async lockRow(tx: Prisma.TransactionClient, email: string): Promise<ResetRow | null> {
+  private async lockRow(tx: Prisma.TransactionClient, idUsuario: number): Promise<ResetRow | null> {
     const rows = await tx.$queryRaw<ResetRow[]>`
-      SELECT "email", "code", "expiresAt", "attempts"
-      FROM "PasswordReset"
-      WHERE "email" = ${email}
+      SELECT "id_usuario", "code", "expires_at", "attempts"
+      FROM "password_reset"
+      WHERE "id_usuario" = ${idUsuario}
       FOR UPDATE
     `;
     return rows[0] ?? null;
   }
 
-  private hashCode(email: string, code: string): string {
-    return createHmac('sha256', getJwtSecret()).update(`${email}:${code}`).digest('hex');
+  private hashCode(idUsuario: number, code: string): string {
+    return createHmac('sha256', getJwtSecret()).update(`${idUsuario}:${code}`).digest('hex');
   }
 
-  private codesMatch(storedHash: string, email: string, code: string): boolean {
-    const actual = Buffer.from(this.hashCode(email, code), 'hex');
+  private codesMatch(storedHash: string, idUsuario: number, code: string): boolean {
+    const actual = Buffer.from(this.hashCode(idUsuario, code), 'hex');
     const expected = Buffer.from(storedHash, 'hex');
     if (actual.length === 0 || actual.length !== expected.length) {
       return false;

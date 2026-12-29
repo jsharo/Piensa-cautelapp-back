@@ -1,9 +1,11 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { EstadoAlerta, TipoAlerta } from '@prisma/client';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { UpdateNotificationDto } from './dto/update-notification.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
 import { FirebaseService } from '../firebase/firebase.service';
+import { CareAccessService } from '../access/care-access.service';
 
 @Injectable()
 export class NotificationsService {
@@ -12,356 +14,257 @@ export class NotificationsService {
   constructor(
     private prisma: PrismaService,
     private firebaseService: FirebaseService,
+    private access: CareAccessService,
   ) {}
 
-  async create(createNotificationDto: CreateNotificationDto) {
-    try {
-      const notification = await this.prisma.notificaciones.create({
-        data: {
-          id_adulto: createNotificationDto.id_adulto,
-          tipo: createNotificationDto.tipo,
-          fecha_hora: createNotificationDto.fecha_hora
-            ? new Date(createNotificationDto.fecha_hora)
-            : new Date(),
-          pulso: createNotificationDto.pulso,
-          mensaje: createNotificationDto.mensaje,
-        },
-        include: {
-          adulto: {
-            include: { dispositivo: true },
-          },
-        },
-      });
+  async create(userId: number, createNotificationDto: CreateNotificationDto) {
+    await this.access.assertCanViewAdult(userId, createNotificationDto.id_adulto);
+    const tipo = createNotificationDto.tipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
+    const notification = await this.prisma.alerta.create({
+      data: {
+        id_adulto: createNotificationDto.id_adulto,
+        tipo,
+        pulso: createNotificationDto.pulso,
+        mensaje: createNotificationDto.mensaje,
+        creada_en: createNotificationDto.fecha_hora ? new Date(createNotificationDto.fecha_hora) : new Date(),
+      },
+      include: { adulto: { include: { dispositivo: true } } },
+    });
+    await this.notifyCaregivers(notification.id_adulto, notification);
+    return this.toLegacy(notification);
+  }
 
-      this.logger.log(`Notificación creada con ID: ${notification.id_notificacion}`);
-      
-      // Enviar notificación a grupos compartidos
-      await this.notifySharedGroups(notification.id_adulto, notification);
-      
-      return notification;
-    } catch (error) {
-      this.logger.error('Error creando notificación:', error);
-      throw new BadRequestException('Error al crear la notificación');
+  async findByUser(userId: number, filters?: { desde?: string; hasta?: string; tipo?: string }) {
+    const adultIds = await this.access.visibleAdultIds(userId);
+    if (adultIds.length === 0) {
+      return [];
     }
-  }
 
-  async findAll() {
-    return await this.prisma.notificaciones.findMany({
+    const tipo = filters?.tipo === 'EMERGENCIA' || filters?.tipo === 'AYUDA' ? filters.tipo : undefined;
+    const rows = await this.prisma.alerta.findMany({
+      where: {
+        id_adulto: { in: adultIds },
+        ...(tipo ? { tipo } : {}),
+        ...(filters?.desde || filters?.hasta
+          ? {
+              creada_en: {
+                ...(filters.desde ? { gte: new Date(filters.desde) } : {}),
+                ...(filters.hasta ? { lt: new Date(filters.hasta) } : {}),
+              },
+            }
+          : {}),
+      },
       include: {
         adulto: { include: { dispositivo: true } },
+        atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
       },
-      orderBy: { fecha_hora: 'desc' },
+      orderBy: { creada_en: 'desc' },
+      take: 100,
     });
+    return rows.map((row) => this.toLegacy(row));
   }
 
-  async findOne(id: number) {
-    const notification = await this.prisma.notificaciones.findUnique({
-      where: { id_notificacion: id },
+  async findOneForUser(userId: number, id: number) {
+    const notification = await this.prisma.alerta.findUnique({
+      where: { id_alerta: id },
       include: {
         adulto: { include: { dispositivo: true } },
+        atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
       },
     });
-
     if (!notification) {
-      throw new NotFoundException(`Notificación con ID ${id} no encontrada`);
+      throw new NotFoundException(`Alerta con ID ${id} no encontrada`);
     }
-
-    return notification;
+    await this.access.assertCanViewAdult(userId, notification.id_adulto);
+    return this.toLegacy(notification);
   }
 
-  async update(id: number, updateNotificationDto: UpdateNotificationDto) {
-    try {
-      return await this.prisma.notificaciones.update({
-        where: { id_notificacion: id },
-        data: {
-          id_adulto: updateNotificationDto.id_adulto,
-          tipo: updateNotificationDto.tipo,
-          fecha_hora: updateNotificationDto.fecha_hora
-            ? new Date(updateNotificationDto.fecha_hora)
-            : undefined,
-          pulso: updateNotificationDto.pulso,
-          mensaje: updateNotificationDto.mensaje,
-        },
-        include: {
-          adulto: { include: { dispositivo: true } },
-        },
-      });
-    } catch (error) {
-      throw new NotFoundException(`Notificación con ID ${id} no encontrada`);
+  async attend(userId: number, id: number) {
+    const current = await this.prisma.alerta.findUnique({ where: { id_alerta: id } });
+    if (!current) {
+      throw new NotFoundException('Alerta no encontrada');
     }
+    await this.access.assertCanViewAdult(userId, current.id_adulto);
+
+    const updated = await this.prisma.alerta.updateMany({
+      where: { id_alerta: id, estado: EstadoAlerta.ESPERANDO },
+      data: {
+        estado: EstadoAlerta.ATENDIENDO,
+        atendiendo_en: new Date(),
+        id_usuario_atiende: userId,
+      },
+    });
+    if (updated.count === 0) {
+      throw new BadRequestException('Esta alerta ya está siendo atendida');
+    }
+    return this.findOneForUser(userId, id);
   }
 
-  async remove(id: number) {
-    try {
-      return await this.prisma.notificaciones.delete({
-        where: { id_notificacion: id },
-      });
-    } catch {
-      throw new NotFoundException(`Notificación con ID ${id} no encontrada`);
+  async finalize(userId: number, id: number, estadoPaciente?: string) {
+    const current = await this.prisma.alerta.findUnique({ where: { id_alerta: id } });
+    if (!current) {
+      throw new NotFoundException('Alerta no encontrada');
     }
+    if (current.id_usuario_atiende !== userId) {
+      throw new ForbiddenException('Solo quien atiende puede finalizar la alerta');
+    }
+
+    const updated = await this.prisma.alerta.updateMany({
+      where: {
+        id_alerta: id,
+        estado: EstadoAlerta.ATENDIENDO,
+        id_usuario_atiende: userId,
+      },
+      data: {
+        estado: EstadoAlerta.FINALIZADO,
+        finalizada_en: new Date(),
+        id_usuario_finaliza: userId,
+        estado_paciente: estadoPaciente?.trim() || null,
+      },
+    });
+    if (updated.count === 0) {
+      throw new BadRequestException('La alerta no se puede finalizar');
+    }
+    return this.findOneForUser(userId, id);
   }
 
-  // Webhook de ESP32: encuentra dispositivo por deviceId, crea notificación
   async processESP32Webhook(dto: ESP32WebhookDto) {
     const deviceId = dto.deviceId?.trim();
     if (!deviceId) {
       throw new BadRequestException('deviceId is required');
     }
 
-    // Buscar dispositivo por id_dispositivo
-    const dispositivo = await this.prisma.dispositivo.findUnique({
+    const adulto = await this.prisma.adultoMayor.findUnique({
       where: { id_dispositivo: deviceId },
     });
-
-    if (!dispositivo) {
-      throw new NotFoundException(`Dispositivo con ID ${dto.deviceId} no registrado`);
-    }
-
-    const adulto = await this.prisma.adultoMayor.findFirst({
-      where: { id_dispositivo: dispositivo.id_dispositivo },
-    });
     if (!adulto) {
-      throw new NotFoundException(
-        `No se encontró AdultoMayor asociado al dispositivo ${dispositivo.id_dispositivo}`,
-      );
+      throw new NotFoundException(`No se encontró un adulto asociado al dispositivo ${deviceId}`);
     }
 
-    const resolvedTipo = dto.tipo ?? (dto.tipo_alerta === 'automatica' ? 'EMERGENCIA' : dto.tipo_alerta === 'manual' ? 'AYUDA' : 'EMERGENCIA');
-    const resolvedMensajeBase = dto.mensaje ?? dto.mensaje_adicional;
-    const fechaHora = dto.fecha_hora ? new Date(dto.fecha_hora) : new Date();
+    const resolvedTipo =
+      dto.tipo ?? (dto.tipo_alerta === 'manual' ? 'AYUDA' : 'EMERGENCIA');
+    const tipo = resolvedTipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
+    const mensaje =
+      tipo === TipoAlerta.AYUDA
+        ? `${adulto.nombre} necesita ayuda.`
+        : `${adulto.nombre} necesita asistencia de inmediato.`;
 
-    // Mensaje final según reglas solicitadas, usando el nombre del adulto
-    const nombreAdulto = adulto.nombre;
-    const mensajeFinal =
-      resolvedTipo === 'EMERGENCIA'
-        ? `Emergencia ${nombreAdulto} necesita asistencia de inmediato.`
-        : `Ayuda ${nombreAdulto} necesita que lo ayudes en algo.`;
-
-    const notification = await this.prisma.notificaciones.create({
+    const notification = await this.prisma.alerta.create({
       data: {
         id_adulto: adulto.id_adulto,
-        tipo: resolvedTipo,
-        fecha_hora: fechaHora,
-        mensaje: mensajeFinal,
+        tipo,
+        mensaje,
+        creada_en: dto.fecha_hora ? new Date(dto.fecha_hora) : new Date(),
       },
       include: { adulto: { include: { dispositivo: true } } },
     });
-    this.logger.log(
-      `ESP32 webhook OK: tipo=${notification.tipo} id=${notification.id_notificacion} adulto=${adulto.id_adulto} (${nombreAdulto}) disp=${dispositivo.id_dispositivo} mensaje="${mensajeFinal}"`,
-    );
-    
-    // Enviar notificación a grupos compartidos
-    await this.notifySharedGroups(adulto.id_adulto, notification);
-    
-    return { success: true, id_notificacion: notification.id_notificacion };
+    await this.notifyCaregivers(adulto.id_adulto, notification);
+    return { success: true, id_notificacion: notification.id_alerta };
   }
 
-  // ========== MÉTODOS PARA NOTIFICACIONES COMPARTIDAS ==========
-  
-  /**
-   * Notifica a todos los usuarios de grupos que tienen acceso al dispositivo
-   */
-  private async notifySharedGroups(adultoId: number, notification: any) {
+  async createDeviceAlert(params: {
+    adultId: number;
+    tipo: TipoAlerta;
+    mensaje: string;
+    pulso?: number;
+    spo2?: number;
+  }) {
+    const notification = await this.prisma.alerta.create({
+      data: {
+        id_adulto: params.adultId,
+        tipo: params.tipo,
+        mensaje: params.mensaje,
+        pulso: params.pulso,
+        spo2: params.spo2,
+      },
+      include: { adulto: { include: { dispositivo: true } } },
+    });
+    await this.notifyCaregivers(params.adultId, notification);
+    return notification;
+  }
+
+  private async notifyCaregivers(adultoId: number, notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null }) {
     try {
-      // Buscar grupos que tienen acceso a este dispositivo
-      const sharedDevices = await this.prisma.sharedGroupDevice.findMany({
-        where: { adulto_id: adultoId },
-        include: {
-          group: {
-            include: {
-              members: {
-                include: {
-                  user: true
-                }
-              }
-            }
-          }
-        }
+      const userIds = await this.access.caregiverIdsForAdult(adultoId);
+      const users = await this.prisma.usuario.findMany({
+        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
       });
-
-      if (sharedDevices.length === 0) {
-        this.logger.log(`No hay grupos compartidos para el adulto ${adultoId}`);
-        return;
-      }
-
-      // Obtener todos los usuarios únicos de todos los grupos
-      const usersToNotify = new Map<number, any>();
-      sharedDevices.forEach(sd => {
-        sd.group.members.forEach(member => {
-          if (!usersToNotify.has(member.user_id)) {
-            usersToNotify.set(member.user_id, member.user);
-          }
-        });
-      });
-
-      this.logger.log(
-        `Notificación compartida con ${usersToNotify.size} usuarios en ${sharedDevices.length} grupo(s) para adulto ${adultoId}`
-      );
-
-      // Enviar notificaciones FCM a todos los usuarios
-      await this.sendFCMToUsers(Array.from(usersToNotify.values()), notification);
-      
+      await this.sendFCMToUsers(users, notification);
     } catch (error) {
-      this.logger.error('Error notificando a grupos compartidos:', error);
-      // No lanzamos error para no bloquear la creación de la notificación principal
+      this.logger.error('Error notificando a cuidadores', error);
     }
   }
 
-  /**
-   * Envía notificaciones FCM a una lista de usuarios
-   */
-  private async sendFCMToUsers(users: any[], notification: any) {
-    try {
-      // Filtrar usuarios con token FCM válido
-      const tokensToSend = users
-        .filter(user => user.fcm_token)
-        .map(user => ({
-          token: user.fcm_token,
-          userId: user.id_usuario,
-          nombre: user.nombre
-        }));
+  private async sendFCMToUsers(users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>, notification: any) {
+    const tokensToSend = users
+      .filter((user) => user.fcm_token)
+      .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario, nombre: user.nombre }));
+    if (tokensToSend.length === 0) {
+      return;
+    }
 
-      if (tokensToSend.length === 0) {
-        this.logger.log('No hay usuarios con token FCM para enviar notificaciones');
-        return;
-      }
+    const tipo = notification.tipo;
+    const adultoNombre = notification.adulto?.nombre || 'Adulto Mayor';
+    const title = tipo === 'AYUDA' ? 'AYUDA' : 'EMERGENCIA';
+    const body = tipo === 'AYUDA'
+      ? `${adultoNombre} necesita ayuda.`
+      : `${adultoNombre} necesita asistencia de inmediato.`;
 
-      // Preparar título y mensaje
-      const tipo = notification.tipo;
-      const adultoNombre = notification.adulto?.nombre || 'Adulto Mayor';
-      
-      let title = '🚨 EMERGENCIA';
-      let body = `${adultoNombre} necesita asistencia de inmediato.`;
-      
-      if (tipo === 'AYUDA') {
-        title = '⚠️ AYUDA';
-        body = `${adultoNombre} necesita que lo ayudes en algo.`;
-      } else if (tipo === 'PANICO') {
-        title = '🆘 BOTÓN DE PÁNICO';
-        body = `${adultoNombre} ha activado el botón de pánico.`;
-      }
-
-      // Datos adicionales para la notificación
-      const data = {
-        tipo: tipo.toLowerCase(),
-        notificationId: notification.id_notificacion.toString(),
-        adultoId: notification.id_adulto.toString(),
+    const response = await this.firebaseService.sendMulticastNotification(
+      tokensToSend.map((item) => item.token),
+      title,
+      body,
+      {
+        tipo: String(tipo).toLowerCase(),
+        notificationId: String(notification.id_alerta),
+        adultoId: String(notification.id_adulto),
         timestamp: new Date().toISOString(),
-        adultoNombre: adultoNombre
-      };
+        adultoNombre,
+      },
+    );
 
-      // Enviar notificación multicast
-      const tokens = tokensToSend.map(t => t.token);
-      const response = await this.firebaseService.sendMulticastNotification(
-        tokens,
-        title,
-        body,
-        data
-      );
-
-      if (response) {
-        this.logger.log(`✅ FCM enviado a ${response.successCount}/${tokens.length} usuarios`);
-        
-        // Si hay fallos, podrían ser tokens inválidos
-        if (response.failureCount > 0) {
-          this.logger.warn(`⚠️ ${response.failureCount} notificaciones FCM fallaron`);
-          
-          // Limpiar tokens inválidos
-          response.responses.forEach((resp, idx) => {
-            if (!resp.success && resp.error) {
-              const errorCode = (resp.error as any).code;
-              if (errorCode === 'messaging/invalid-registration-token' || 
-                  errorCode === 'messaging/registration-token-not-registered') {
-                const invalidUser = tokensToSend[idx];
-                this.logger.warn(`Token inválido para usuario ${invalidUser.userId} (${invalidUser.nombre})`);
-                // Eliminar token inválido
-                this.prisma.usuario.update({
-                  where: { id_usuario: invalidUser.userId },
-                  data: { fcm_token: null }
-                }).catch(err => this.logger.error('Error limpiando token inválido:', err));
-              }
-            }
-          });
+    if (response?.failureCount) {
+      response.responses.forEach((resp, idx) => {
+        if (!resp.success && resp.error) {
+          const errorCode = (resp.error as { code?: string }).code;
+          if (errorCode === 'messaging/invalid-registration-token' || errorCode === 'messaging/registration-token-not-registered') {
+            this.prisma.usuario.update({
+              where: { id_usuario: tokensToSend[idx].userId },
+              data: { fcm_token: null },
+            }).catch((err) => this.logger.error('Error limpiando token inválido', err));
+          }
         }
-      }
-    } catch (error) {
-      this.logger.error('Error enviando notificaciones FCM:', error);
+      });
     }
   }
 
-  /**
-   * Obtiene notificaciones para un usuario específico (propias + compartidas)
-   */
-  async findByUser(userId: number) {
-    // 1. Obtener notificaciones de dispositivos propios
-    const ownNotifications = await this.prisma.notificaciones.findMany({
-      where: {
-        adulto: {
-          usuariosAdultoMayor: {
-            some: { id_usuario: userId }
+  private toLegacy(row: any) {
+    return {
+      id_notificacion: row.id_alerta,
+      id_alerta: row.id_alerta,
+      id_adulto: row.id_adulto,
+      tipo: row.tipo,
+      estado: row.estado,
+      fecha_hora: row.creada_en,
+      creada_en: row.creada_en,
+      pulso: row.pulso,
+      spo2: row.spo2,
+      mensaje: row.mensaje,
+      atendiendo_en: row.atendiendo_en,
+      finalizada_en: row.finalizada_en,
+      estado_paciente: row.estado_paciente,
+      atendido_por: row.atiende ?? null,
+      adulto: row.adulto
+        ? {
+            id_adulto: row.adulto.id_adulto,
+            nombre: row.adulto.nombre,
+            fecha_nacimiento: row.adulto.fecha_nacimiento,
+            afeccion: row.adulto.afeccion,
+            foto_url: row.adulto.foto_url,
+            dispositivo: row.adulto.dispositivo,
+            sharedInGroups: [],
           }
-        }
-      },
-      include: {
-        adulto: {
-          include: { 
-            dispositivo: true,
-            usuariosAdultoMayor: true
-          }
-        }
-      },
-      orderBy: { fecha_hora: 'desc' }
-    });
-
-    // 2. Obtener notificaciones de dispositivos compartidos en grupos
-    const sharedNotifications = await this.prisma.notificaciones.findMany({
-      where: {
-        adulto: {
-          sharedInGroups: {
-            some: {
-              group: {
-                members: {
-                  some: { user_id: userId }
-                }
-              }
-            }
-          }
-        }
-      },
-      include: {
-        adulto: {
-          include: { 
-            dispositivo: true,
-            sharedInGroups: {
-              include: {
-                group: true
-              }
-            }
-          }
-        }
-      },
-      orderBy: { fecha_hora: 'desc' }
-    });
-
-    // Combinar y eliminar duplicados por ID
-    const allNotifications: any[] = [...ownNotifications];
-    const existingIds = new Set(ownNotifications.map(n => n.id_notificacion));
-    
-    sharedNotifications.forEach(n => {
-      if (!existingIds.has(n.id_notificacion)) {
-        allNotifications.push(n as any);
-      }
-    });
-
-    // Ordenar por fecha
-    allNotifications.sort((a, b) => 
-      new Date(b.fecha_hora).getTime() - new Date(a.fecha_hora).getTime()
-    );
-
-    this.logger.log(
-      `Usuario ${userId}: ${ownNotifications.length} propias + ${sharedNotifications.length} compartidas = ${allNotifications.length} total`
-    );
-
-    return allNotifications;
+        : undefined,
+    };
   }
 }

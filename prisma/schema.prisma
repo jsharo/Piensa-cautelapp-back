@@ -1,6 +1,3 @@
-// Prisma 5/7 compatible schema
-// Esquema integrado: RBAC funcional + SharedGroups + Requisitos de Tesis (CCAM)
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -10,140 +7,183 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum TipoAlerta {
+  EMERGENCIA
+  AYUDA
+}
+
+enum EstadoAlerta {
+  ESPERANDO
+  ATENDIENDO
+  FINALIZADO
+}
+
+enum CategoriaAlarma {
+  MEDICAMENTO
+  CITA
+  OTRO
+}
+
 model Usuario {
-  id_usuario         Int      @id @default(autoincrement())
-  nombre             String
-  email              String   @unique
-  email_recuperacion String?  @unique // Email secundario para recuperación de contraseña
-  contrasena         String
-  imagen             String?  // Opcional
-  fcm_token          String?  // Token FCM para notificaciones push en segundo plano
-  token_version      Int      @default(0)
+  id_usuario      Int      @id @default(autoincrement())
+  nombre          String
+  nombre_usuario  String   @unique
+  email           String   @unique
+  telefono        String   @unique
+  contrasena      String
+  especialidad    String?
+  foto_url        String?
+  fcm_token       String?
+  token_version   Int      @default(0)
+  created_at      DateTime @default(now()) @db.Timestamptz(3)
+  updated_at      DateTime @updatedAt @db.Timestamptz(3)
 
-  // FK Rol (Mantiene tu sistema RBAC original)
-  id_rol             Int
-  rol                Roles    @relation(fields: [id_rol], references: [id_rol])
+  adultos_propios     AdultoMayor[]       @relation("AdultoPropietario")
+  membresias          GrupoMiembro[]
+  grupos_creados      Grupo[]             @relation("GrupoCreador")
+  grupos_invitados    GrupoMiembro[]      @relation("MiembroInvitadoPor")
+  dispositivos_comp   GrupoDispositivo[]  @relation("DispositivoCompartidoPor")
+  alertas_atiende     Alerta[]            @relation("AlertaAtiende")
+  alertas_finaliza    Alerta[]            @relation("AlertaFinaliza")
+  sesiones            Sesion[]
+  alarmas             Alarma[]
+  password_reset      PasswordReset?
+  auditorias          Auditoria[]
 
-  // Relaciones
-  usuariosAdultoMayor    UsuarioAdultoMayor[]
-  sharedGroupMemberships SharedGroupMember[]
-  alertasAtendidas       Notificaciones[] @relation("AlertasAtendidas")
-  sesiones               Sesion[]
-
-  created_at         DateTime @default(now())
-  updated_at         DateTime @updatedAt
-
-  @@map("Usuario")
+  @@map("usuario")
 }
 
 model AdultoMayor {
-  id_adulto          Int      @id @default(autoincrement())
-  nombre             String
-  fecha_nacimiento   DateTime
-  direccion          String
+  id_adulto              Int      @id @default(autoincrement())
+  id_usuario_propietario Int
+  nombre                 String
+  fecha_nacimiento       DateTime @db.Date
+  afeccion               String?
+  foto_url               String?
+  id_dispositivo         String   @unique
+  created_at             DateTime @default(now()) @db.Timestamptz(3)
+  updated_at             DateTime @updatedAt @db.Timestamptz(3)
 
-  // NUEVO: Agregado por los resultados de las encuestas del CCAM (Medicina y Psicología)
-  antecedentes_medicos String? // Enfermedades base y medicamentos de alerta
-  notas_psicologicas   String? // Notas clave sobre cómo tranquilizar o tratar a la persona en crisis
+  propietario   Usuario            @relation("AdultoPropietario", fields: [id_usuario_propietario], references: [id_usuario], onDelete: Restrict)
+  dispositivo   Dispositivo        @relation(fields: [id_dispositivo], references: [id_dispositivo], onDelete: Restrict)
+  alertas       Alerta[]
+  compartidos   GrupoDispositivo[]
 
-  // FK a Dispositivo
-  id_dispositivo     String?  @unique
-  dispositivo        Dispositivo? @relation(fields: [id_dispositivo], references: [id_dispositivo])
-
-  notificaciones      Notificaciones[]
-  usuariosAdultoMayor UsuarioAdultoMayor[]
-  sharedInGroups      SharedGroupDevice[] // Grupos que tienen acceso a este dispositivo
-
-  created_at          DateTime @default(now())
-  updated_at          DateTime @updatedAt
-
-  @@map("AdultoMayor")
+  @@index([id_usuario_propietario])
+  @@map("adulto_mayor")
 }
 
 model Dispositivo {
-  id_dispositivo String    @id // ID del dispositivo enviado por ESP32 (ej: "ESP32_PULSERA_01")
-  online_status  Boolean   @default(false) // Estado de conexión online/offline
-  last_seen      DateTime? // Última vez que se conectó
+  id_dispositivo String    @id
+  online_status  Boolean   @default(false)
+  last_seen      DateTime? @db.Timestamptz(3)
+  ultimo_pulso   Int?
+  ultimo_spo2    Int?
+  ultimo_ssid    String?
+  created_at     DateTime  @default(now()) @db.Timestamptz(3)
+  updated_at     DateTime  @updatedAt @db.Timestamptz(3)
 
-  adulto         AdultoMayor?
+  adulto AdultoMayor?
 
-  created_at     DateTime  @default(now())
-  updated_at     DateTime  @updatedAt
-
-  @@map("Dispositivo")
+  @@map("dispositivo")
 }
 
-model Notificaciones {
-  id_notificacion Int      @id @default(autoincrement())
-  id_adulto       Int
-  adulto          AdultoMayor @relation(fields: [id_adulto], references: [id_adulto])
+model Alerta {
+  id_alerta            Int          @id @default(autoincrement())
+  id_adulto            Int
+  tipo                 TipoAlerta
+  estado               EstadoAlerta @default(ESPERANDO)
+  pulso                Int?
+  spo2                 Int?
+  mensaje              String?
+  creada_en            DateTime     @default(now()) @db.Timestamptz(3)
+  atendiendo_en        DateTime?    @db.Timestamptz(3)
+  finalizada_en        DateTime?    @db.Timestamptz(3)
+  id_usuario_atiende   Int?
+  id_usuario_finaliza  Int?
+  estado_paciente      String?
 
-  tipo            String   // Ej: "FALL_DETECTED", "BOTON_PANICO", "HEART_RATE_ABNORMAL"
-  fecha_hora      DateTime @default(now())
-  pulso           Int?     // Frecuencia cardíaca (BPM) en el momento del evento
-  spo2            Int?     // NUEVO: Oxigenación en sangre capturada por el MAX30102
-  mensaje         String?  // Descripción del evento
+  adulto     AdultoMayor @relation(fields: [id_adulto], references: [id_adulto], onDelete: Cascade)
+  atiende    Usuario?    @relation("AlertaAtiende", fields: [id_usuario_atiende], references: [id_usuario], onDelete: SetNull)
+  finaliza   Usuario?    @relation("AlertaFinaliza", fields: [id_usuario_finaliza], references: [id_usuario], onDelete: SetNull)
 
-  // NUEVO: Control de estado y auditoría para las acciones de la app móvil
-  estado          String   @default("PENDING") // PENDING (Pendiente), EN_ROUTE (Voy en camino), RESOLVED (Atendida)
-  atendido_by_id  Int?     // FK a Usuario que atendió o tomó la alerta
-  atendido_por    Usuario? @relation("AlertasAtendidas", fields: [atendido_by_id], references: [id_usuario])
-  nota_atencion   String?  // Nota escrita por el cuidador sobre lo ocurrido
-  atendida_at     DateTime? // Hora exacta en que se marcó como atendida
-
-  @@map("Notificaciones")
+  @@index([id_adulto, creada_en(sort: Desc)])
+  @@index([creada_en(sort: Desc)])
+  @@index([id_usuario_atiende])
+  @@map("alerta")
 }
 
-model Roles {
-  id_rol      Int     @id @default(autoincrement())
-  nombre_rol  String
-  descripcion String?
+model Grupo {
+  id_grupo            Int      @id @default(autoincrement())
+  nombre              String?
+  codigo_invitacion   String   @unique
+  id_usuario_creador  Int
+  created_at          DateTime @default(now()) @db.Timestamptz(3)
 
-  usuarios    Usuario[]
-  rolesPermisos RolesPermisos[]
+  creador      Usuario            @relation("GrupoCreador", fields: [id_usuario_creador], references: [id_usuario], onDelete: Restrict)
+  miembros     GrupoMiembro[]
+  dispositivos GrupoDispositivo[]
 
-  @@map("Roles")
+  @@index([id_usuario_creador])
+  @@map("grupo")
 }
 
-model Permisos {
-  id_permiso     Int    @id @default(autoincrement())
-  nombre_permiso String
-  descripcion    String?
+model GrupoMiembro {
+  id_grupo           Int
+  id_usuario         Int
+  id_usuario_invito  Int?
+  unido_en           DateTime @default(now()) @db.Timestamptz(3)
 
-  rolesPermisos RolesPermisos[]
+  grupo    Grupo    @relation(fields: [id_grupo], references: [id_grupo], onDelete: Cascade)
+  usuario  Usuario  @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+  invito   Usuario? @relation("MiembroInvitadoPor", fields: [id_usuario_invito], references: [id_usuario], onDelete: SetNull)
 
-  @@map("Permisos")
+  @@id([id_grupo, id_usuario])
+  @@index([id_usuario])
+  @@map("grupo_miembro")
 }
 
-model RolesPermisos {
-  id_rol     Int
-  id_permiso Int
+model GrupoDispositivo {
+  id_grupo               Int
+  id_adulto              Int
+  id_usuario_compartio   Int
+  compartido_en          DateTime @default(now()) @db.Timestamptz(3)
 
-  rol     Roles    @relation(fields: [id_rol], references: [id_rol])
-  permiso Permisos @relation(fields: [id_permiso], references: [id_permiso])
+  grupo      Grupo       @relation(fields: [id_grupo], references: [id_grupo], onDelete: Cascade)
+  adulto     AdultoMayor @relation(fields: [id_adulto], references: [id_adulto], onDelete: Cascade)
+  compartio  Usuario     @relation("DispositivoCompartidoPor", fields: [id_usuario_compartio], references: [id_usuario], onDelete: Restrict)
 
-  @@id([id_rol, id_permiso])
-  @@map("RolesPermisos")
+  @@id([id_grupo, id_adulto])
+  @@index([id_adulto])
+  @@map("grupo_dispositivo")
 }
 
-model UsuarioAdultoMayor {
-  id_usuario Int
-  id_adulto  Int
+model Alarma {
+  id_alarma   Int              @id @default(autoincrement())
+  id_usuario  Int
+  etiqueta    String
+  hora        DateTime         @db.Time(0)
+  categoria   CategoriaAlarma
+  activa      Boolean          @default(true)
+  notas       String?
+  created_at  DateTime         @default(now()) @db.Timestamptz(3)
+  updated_at  DateTime         @updatedAt @db.Timestamptz(3)
 
   usuario Usuario     @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
-  adulto  AdultoMayor @relation(fields: [id_adulto], references: [id_adulto], onDelete: Cascade)
+  dias    AlarmaDia[]
 
-  @@id([id_usuario, id_adulto])
-  @@map("Usuario-AdultoMayor")
+  @@index([id_usuario])
+  @@map("alarma")
 }
 
-model PasswordReset {
-  email     String   @id
-  code      String
-  expiresAt DateTime
-  attempts  Int      @default(0)
+model AlarmaDia {
+  id_alarma   Int
+  dia_semana  Int
 
-  @@map("PasswordReset")
+  alarma Alarma @relation(fields: [id_alarma], references: [id_alarma], onDelete: Cascade)
+
+  @@id([id_alarma, dia_semana])
+  @@map("alarma_dia")
 }
 
 model Sesion {
@@ -151,56 +191,40 @@ model Sesion {
   id_usuario        Int
   clave_dispositivo String
   recordar          Boolean   @default(false)
-  expira_en         DateTime
-  revocada_en       DateTime?
-  ultimo_acceso     DateTime  @default(now())
-  created_at        DateTime  @default(now())
+  expira_en         DateTime  @db.Timestamptz(3)
+  revocada_en       DateTime? @db.Timestamptz(3)
+  ultimo_acceso     DateTime  @default(now()) @db.Timestamptz(3)
+  created_at        DateTime  @default(now()) @db.Timestamptz(3)
 
   usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
 
   @@unique([id_usuario, clave_dispositivo])
   @@index([id_usuario, revocada_en])
-  @@map("Sesion")
+  @@map("sesion")
 }
 
-// --- GESTIÓN DE GRUPOS COMPARTIDOS (Se mantiene intacto y funcional) ---
-model SharedGroup {
-  id            Int      @id @default(autoincrement())
-  name          String?
-  code          String   @unique // Código de invitación único
-  created_by    Int      // FK a Usuario
-  created_at    DateTime @default(now())
+model PasswordReset {
+  id_usuario  Int      @id
+  code        String
+  expires_at  DateTime @db.Timestamptz(3)
+  attempts    Int      @default(0)
 
-  members       SharedGroupMember[]
-  sharedDevices SharedGroupDevice[] // Dispositivos compartidos en este grupo
+  usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
 
-  @@map("SharedGroup")
+  @@map("password_reset")
 }
 
-model SharedGroupMember {
-  id         Int      @id @default(autoincrement())
-  group_id   Int
-  user_id    Int
-  invited_by Int?     // FK a Usuario (quién invitó a este miembro)
-  joined_at  DateTime @default(now())
+model Auditoria {
+  id_auditoria Int      @id @default(autoincrement())
+  id_usuario   Int?
+  accion       String
+  entidad      String
+  id_entidad   String
+  detalle      String?
+  creada_en    DateTime @default(now()) @db.Timestamptz(3)
 
-  group      SharedGroup @relation(fields: [group_id], references: [id], onDelete: Cascade)
-  user       Usuario     @relation(fields: [user_id], references: [id_usuario], onDelete: Cascade)
+  usuario Usuario? @relation(fields: [id_usuario], references: [id_usuario], onDelete: SetNull)
 
-  @@unique([group_id, user_id])
-  @@map("SharedGroupMember")
-}
-
-model SharedGroupDevice {
-  id         Int      @id @default(autoincrement())
-  group_id   Int
-  adulto_id  Int      // FK a AdultoMayor (quien tiene el dispositivo)
-  shared_by  Int      // FK a Usuario (quién compartió)
-  shared_at  DateTime @default(now())
-
-  group      SharedGroup @relation(fields: [group_id], references: [id], onDelete: Cascade)
-  adulto     AdultoMayor @relation(fields: [adulto_id], references: [id_adulto], onDelete: Cascade)
-
-  @@unique([group_id, adulto_id]) // Un dispositivo solo puede compartirse una vez por grupo
-  @@map("SharedGroupDevice")
+  @@index([id_usuario, creada_en(sort: Desc)])
+  @@map("auditoria")
 }

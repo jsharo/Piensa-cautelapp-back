@@ -15,6 +15,14 @@ export class VincularDispositivoDto {
 
   @IsOptional()
   @IsString()
+  afeccion?: string;
+
+  @IsOptional()
+  @IsString()
+  foto_url?: string;
+
+  @IsOptional()
+  @IsString()
   direccion?: string;
 
   @IsOptional()

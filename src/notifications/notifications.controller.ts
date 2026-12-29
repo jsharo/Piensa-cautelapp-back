@@ -1,59 +1,62 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Logger, HttpCode, HttpStatus } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
-import { UpdateNotificationDto } from './dto/update-notification.dto';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
+import { JwtAuthGuard } from '../auth/jwt.guard';
 
 @Controller('notifications')
 export class NotificationsController {
-  private readonly logger = new Logger(NotificationsController.name);
-
   constructor(private readonly notificationsService: NotificationsService) {}
 
-  @Post()
-  create(@Body() createNotificationDto: CreateNotificationDto) {
-    return this.notificationsService.create(createNotificationDto);
-  }
-
-  // Webhook para ESP32 (caída confirmada)
   @Post('webhook/esp32')
-  @HttpCode(HttpStatus.OK)
   receiveESP32(@Body() dto: ESP32WebhookDto) {
-    // Logs visibles en la terminal para confirmar recepción
-    console.log('\n' + '='.repeat(60));
-    console.log('📥 Webhook ESP32 recibido');
-    console.log('⏰', new Date().toLocaleString());
-    console.log('� Device ID:', dto.deviceId);
-    console.log('🔔 Tipo:', dto.tipo ?? dto.tipo_alerta);
-    if (dto.ubicacion) console.log('📍 Ubicación:', dto.ubicacion);
-    if (dto.mensaje || dto.mensaje_adicional) console.log('💬 Mensaje:', dto.mensaje ?? dto.mensaje_adicional);
-    console.log('='.repeat(60));
-
     return this.notificationsService.processESP32Webhook(dto);
   }
 
-  @Get()
-  findAll() {
-    return this.notificationsService.findAll();
+  @UseGuards(JwtAuthGuard)
+  @Post()
+  create(
+    @Req() req: { user: { id_usuario: number } },
+    @Body() createNotificationDto: CreateNotificationDto,
+  ) {
+    return this.notificationsService.create(req.user.id_usuario, createNotificationDto);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get('user/:userId')
-  findByUser(@Param('userId') userId: string) {
-    return this.notificationsService.findByUser(+userId);
+  findByUser(
+    @Req() req: { user: { id_usuario: number } },
+    @Param('userId') userId: string,
+    @Query('desde') desde?: string,
+    @Query('hasta') hasta?: string,
+    @Query('tipo') tipo?: string,
+  ) {
+    const callerId = req.user.id_usuario;
+    if (Number(userId) !== callerId) {
+      return this.notificationsService.findByUser(callerId, { desde, hasta, tipo });
+    }
+    return this.notificationsService.findByUser(callerId, { desde, hasta, tipo });
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.notificationsService.findOne(+id);
+  findOne(@Req() req: { user: { id_usuario: number } }, @Param('id') id: string) {
+    return this.notificationsService.findOneForUser(req.user.id_usuario, +id);
   }
 
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateNotificationDto: UpdateNotificationDto) {
-    return this.notificationsService.update(+id, updateNotificationDto);
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id/attend')
+  attend(@Req() req: { user: { id_usuario: number } }, @Param('id') id: string) {
+    return this.notificationsService.attend(req.user.id_usuario, +id);
   }
 
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.notificationsService.remove(+id);
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id/finalize')
+  finalize(
+    @Req() req: { user: { id_usuario: number } },
+    @Param('id') id: string,
+    @Body() body: { estado_paciente?: string },
+  ) {
+    return this.notificationsService.finalize(req.user.id_usuario, +id, body?.estado_paciente);
   }
 }

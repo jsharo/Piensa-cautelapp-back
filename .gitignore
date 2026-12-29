@@ -50,6 +50,9 @@ firebase-adminsdk-key.json
 .temp
 .tmp
 
+# local image fallback
+/uploads
+
 # Runtime data
 pids
 *.pid

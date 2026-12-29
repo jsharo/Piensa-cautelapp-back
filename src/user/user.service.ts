@@ -4,8 +4,8 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizeEmail } from '../auth/normalize-email';
-import { resolveCuidadorRoleId } from '../auth/cuidador-role';
 import { SessionService } from '../auth/session.service';
+import { CloudinaryService } from '../media/cloudinary.service';
 import * as bcrypt from 'bcrypt';
 
 @Injectable()
@@ -13,6 +13,7 @@ export class UserService {
   constructor(
     private prisma: PrismaService,
     private sessions: SessionService,
+    private media: CloudinaryService,
   ) {}
 
   async create(dto: CreateUserDto) {
@@ -21,37 +22,20 @@ export class UserService {
       where: { email: { equals: email, mode: 'insensitive' } },
     });
     if (exists) throw new ConflictException('Email ya registrado');
-    const hash = await bcrypt.hash(dto.contrasena, 10);
-    const roleId = await resolveCuidadorRoleId(this.prisma);
-    try {
-      const user = await this.prisma.usuario.create({
-        data: {
-          nombre: dto.nombre.trim(),
-          email,
-          contrasena: hash,
-          id_rol: roleId,
-        },
-        include: { rol: true },
-      });
-      return this.toPublicUser(user);
-    } catch (error) {
-      this.rethrowKnown(error);
-    }
+    throw new BadRequestException('Usa el registro de autenticación para crear la cuenta');
   }
 
   async findAll(callerId: number) {
     const users = await this.prisma.usuario.findMany({
       where: { id_usuario: callerId },
-      include: { rol: true },
     });
     return users.map((user) => this.toPublicUser(user));
   }
 
   async findOne(id: number) {
-    const user = await this.prisma.usuario.findUnique({ where: { id_usuario: id }, include: { rol: true } });
+    const user = await this.prisma.usuario.findUnique({ where: { id_usuario: id } });
     if (!user) throw new NotFoundException('Usuario no encontrado');
-    const { contrasena, fcm_token, token_version, ...rest } = user;
-    return rest;
+    return this.toPublicUser(user);
   }
 
   async update(id: number, dto: UpdateUserDto) {
@@ -60,8 +44,14 @@ export class UserService {
     if (dto.nombre !== undefined) {
       data.nombre = dto.nombre.trim();
     }
-    if (dto.imagen !== undefined) {
-      data.imagen = dto.imagen;
+    const incomingPhoto = dto.foto_url ?? dto.imagen;
+    if (incomingPhoto !== undefined) {
+      data.foto_url = incomingPhoto
+        ? await this.media.storeImage(incomingPhoto, `tatara/usuarios/${id}`)
+        : null;
+    }
+    if (dto.especialidad !== undefined) {
+      data.especialidad = dto.especialidad;
     }
     if (dto.contrasena !== undefined) {
       if (!dto.contrasena_actual) {
@@ -89,22 +79,19 @@ export class UserService {
       }
       data.email = email;
     }
-    if (dto.email_recuperacion !== undefined) {
-      const recovery = normalizeEmail(dto.email_recuperacion);
-      const emailRecExists = await this.prisma.usuario.findFirst({
-        where: { email_recuperacion: { equals: recovery, mode: 'insensitive' } },
-      });
-      if (emailRecExists && emailRecExists.id_usuario !== id) {
-        throw new ConflictException('Este correo de recuperación ya está en uso');
+    if (dto.telefono !== undefined) {
+      const telefono = dto.telefono.trim();
+      const phoneExists = await this.prisma.usuario.findFirst({ where: { telefono } });
+      if (phoneExists && phoneExists.id_usuario !== id) {
+        throw new ConflictException('Este teléfono ya está en uso');
       }
-      data.email_recuperacion = recovery;
+      data.telefono = telefono;
     }
 
     try {
       const user = await this.prisma.usuario.update({
         where: { id_usuario: id },
         data,
-        include: { rol: true },
       });
       if (dto.contrasena !== undefined) {
         await this.sessions.revokeAll(id);
@@ -116,6 +103,12 @@ export class UserService {
   }
 
   async remove(id: number) {
+    const ownsAdults = await this.prisma.adultoMayor.count({
+      where: { id_usuario_propietario: id },
+    });
+    if (ownsAdults > 0) {
+      throw new ConflictException('Debes dejar de monitorear tus pulseras antes de borrar la cuenta');
+    }
     try {
       await this.prisma.usuario.delete({ where: { id_usuario: id } });
     } catch (error) {
@@ -124,7 +117,6 @@ export class UserService {
     return { success: true };
   }
 
-  // Métodos para manejar tokens FCM
   async saveFcmToken(userId: number, fcmToken: string): Promise<void> {
     if (fcmToken.length === 0 || fcmToken.length > 4096) {
       throw new BadRequestException('Token de notificaciones inválido');
@@ -146,37 +138,43 @@ export class UserService {
     });
   }
 
-  async getUsersByFcmToken(): Promise<any[]> {
-    return this.prisma.usuario.findMany({
-      where: {
-        fcm_token: {
-          not: null,
-        },
-      },
-      select: {
-        id_usuario: true,
-        nombre: true,
-        email: true,
-        fcm_token: true,
-      },
-    });
-  }
-
-  private toPublicUser<T extends { contrasena: string; fcm_token: string | null; token_version: number }>(user: T) {
-    const { contrasena, fcm_token, token_version, ...rest } = user;
-    return rest;
+  private toPublicUser(user: {
+    id_usuario: number;
+    nombre: string;
+    nombre_usuario: string;
+    email: string;
+    telefono: string;
+    especialidad: string | null;
+    foto_url: string | null;
+    created_at: Date;
+    updated_at: Date;
+  }) {
+    return {
+      id_usuario: user.id_usuario,
+      nombre: user.nombre,
+      nombre_usuario: user.nombre_usuario,
+      email: user.email,
+      telefono: user.telefono,
+      especialidad: user.especialidad,
+      foto_url: user.foto_url,
+      imagen: user.foto_url,
+      created_at: user.created_at,
+      updated_at: user.updated_at,
+    };
   }
 
   private rethrowKnown(error: unknown): never {
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === 'P2002') {
-        throw new ConflictException('Este correo ya está en uso');
+        throw new ConflictException('Este correo, usuario o teléfono ya está en uso');
       }
       if (error.code === 'P2025') {
         throw new NotFoundException('Usuario no encontrado');
       }
+      if (error.code === 'P2003') {
+        throw new ConflictException('No se puede borrar la cuenta mientras sea dueño de una pulsera');
+      }
     }
     throw error;
   }
-
 }
