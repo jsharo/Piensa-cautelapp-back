@@ -23,9 +23,5 @@ export class VincularDispositivoDto {
 
   @IsOptional()
   @IsString()
-  direccion?: string;
-
-  @IsOptional()
-  @IsString()
-  ble_device_id?: string; // ID del dispositivo BLE para referencia (opcional)
+  ble_device_id?: string; // La app actual lo envía; la pulsera se identifica con id_dispositivo
 }

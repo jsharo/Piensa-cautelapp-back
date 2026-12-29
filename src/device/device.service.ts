@@ -161,9 +161,20 @@ export class DeviceService {
       return { dispositivo, adultoMayor: adulto, created: true };
     });
 
+    let adultoMayor = result.adultoMayor;
+    if (dto.foto_url !== undefined) {
+      const foto_url = dto.foto_url
+        ? await this.media.storeImage(dto.foto_url, `tatara/adultos/${adultoMayor.id_adulto}`)
+        : null;
+      adultoMayor = await this.prisma.adultoMayor.update({
+        where: { id_adulto: adultoMayor.id_adulto },
+        data: { foto_url },
+      });
+    }
+
     return {
       dispositivo: result.dispositivo,
-      adultoMayor: result.adultoMayor,
+      adultoMayor,
       mensaje: result.created ? 'Dispositivo vinculado exitosamente' : 'Dispositivo ya vinculado a tu cuenta',
     };
   }

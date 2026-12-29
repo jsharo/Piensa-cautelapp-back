@@ -16,8 +16,4 @@ export class UpdateAdultoMayorDto {
   @IsOptional()
   @IsString()
   foto_url?: string;
-
-  @IsOptional()
-  @IsString()
-  direccion?: string;
 }
