@@ -8,6 +8,7 @@ const publicUserSelect = {
   select: {
     id_usuario: true,
     nombre: true,
+    nombre_usuario: true,
     email: true,
     foto_url: true,
     especialidad: true,

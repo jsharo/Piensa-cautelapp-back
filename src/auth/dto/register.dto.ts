@@ -12,13 +12,12 @@ export class RegisterDto {
   @MaxLength(120)
   nombre?: string;
 
-  @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
   @IsString()
   @MinLength(3)
   @MaxLength(30)
-  @Matches(/^[a-z0-9_]+$/)
-  nombre_usuario?: string;
+  @Matches(/^[a-z0-9_]+$/, { message: 'El usuario solo puede tener letras, números y guion bajo' })
+  nombre_usuario!: string;
 
   @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
   @IsEmail()

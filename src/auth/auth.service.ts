@@ -39,17 +39,21 @@ export class AuthService {
   async register(dto: RegisterDto) {
     const email = normalizeEmail(dto.email);
     const telefono = dto.telefono.trim();
-    const nombre = dto.nombre?.trim() || email.split('@')[0].slice(0, 120) || 'Usuario';
-    const nombreUsuario = await this.buildUsername(dto.nombre_usuario, email);
+    const nombreUsuario = dto.nombre_usuario.trim().toLowerCase();
+    const nombre = dto.nombre?.trim() || nombreUsuario;
 
     const existing = await this.prisma.usuario.findFirst({
       where: {
         OR: [
           { email: { equals: email, mode: 'insensitive' } },
           { telefono },
+          { nombre_usuario: nombreUsuario },
         ],
       },
     });
+    if (existing?.nombre_usuario === nombreUsuario) {
+      throw new ConflictException('Ese usuario ya está registrado');
+    }
     if (existing) {
       throw new ConflictException('El correo o teléfono ya está registrado');
     }
@@ -71,6 +75,10 @@ export class AuthService {
       return { user: this.toPublicUser(user), access_token: token, expires_in: SESSION_TTL };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const target = Array.isArray(error.meta?.target) ? error.meta.target.join(',') : String(error.meta?.target ?? '');
+        if (target.includes('nombre_usuario')) {
+          throw new ConflictException('Ese usuario ya está registrado');
+        }
         throw new ConflictException('El correo o teléfono ya está registrado');
       }
       throw error;
@@ -78,11 +86,12 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    const email = normalizeEmail(dto.email);
-    this.loginAttempts.beginAttempt(email);
+    const identificador = (dto.identificador || dto.email || '').trim();
+    const attemptKey = identificador.toLowerCase();
+    this.loginAttempts.beginAttempt(attemptKey);
     let outcome: 'success' | 'failure' | 'cancel' = 'cancel';
     try {
-      const user = await this.findLoginUser(email);
+      const user = await this.findLoginUser(identificador);
       const passwordMatches = await bcrypt.compare(dto.contrasena, user?.contrasena ?? DUMMY_PASSWORD_HASH);
       if (!user || !passwordMatches) {
         outcome = 'failure';
@@ -107,11 +116,11 @@ export class AuthService {
       };
     } finally {
       if (outcome === 'success') {
-        this.loginAttempts.completeAttempt(email, true);
+        this.loginAttempts.completeAttempt(attemptKey, true);
       } else if (outcome === 'failure') {
-        this.loginAttempts.completeAttempt(email, false);
+        this.loginAttempts.completeAttempt(attemptKey, false);
       } else {
-        this.loginAttempts.cancelAttempt(email);
+        this.loginAttempts.cancelAttempt(attemptKey);
       }
     }
   }
@@ -163,16 +172,26 @@ export class AuthService {
     return `u${Date.now().toString().slice(-8)}`;
   }
 
-  private async findLoginUser(email: string) {
-    const exact = await this.prisma.usuario.findUnique({ where: { email } });
-    if (exact) {
-      return exact;
+  private async findLoginUser(identificador: string) {
+    if (!identificador) {
+      return null;
     }
-    const matches = await this.prisma.usuario.findMany({
-      where: { email: { equals: email, mode: 'insensitive' } },
-      take: 2,
+    if (identificador.includes('@')) {
+      const email = normalizeEmail(identificador);
+      const exact = await this.prisma.usuario.findUnique({ where: { email } });
+      if (exact) {
+        return exact;
+      }
+      const matches = await this.prisma.usuario.findMany({
+        where: { email: { equals: email, mode: 'insensitive' } },
+        take: 2,
+      });
+      return matches.length === 1 ? matches[0] : null;
+    }
+
+    return this.prisma.usuario.findUnique({
+      where: { nombre_usuario: identificador.toLowerCase() },
     });
-    return matches.length === 1 ? matches[0] : null;
   }
 
   private async signToken(
