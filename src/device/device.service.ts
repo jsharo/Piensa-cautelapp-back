@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { TipoAlerta } from '@prisma/client';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { VincularDispositivoDto } from './dto/vincular-dispositivo.dto';
@@ -14,6 +14,9 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { alertMessage } from '../notifications/alert-message';
 import { validPulse } from '../notifications/valid-pulse';
 import { CloudinaryService } from '../media/cloudinary.service';
+import { nameMatcher } from './name-search';
+
+const MAX_DB_INT = 2147483647;
 
 @Injectable()
 export class DeviceService {
@@ -71,16 +74,18 @@ export class DeviceService {
   }
 
   async stopMonitoringDevice(userId: number, adultoId: number) {
+    if (!Number.isInteger(adultoId) || adultoId < 1 || adultoId > MAX_DB_INT) {
+      throw new BadRequestException('Identificador de adulto inválido');
+    }
     await this.access.assertOwner(userId, adultoId);
-    const adulto = await this.prisma.adultoMayor.findUnique({ where: { id_adulto: adultoId } });
-    if (!adulto) throw new NotFoundException('Adulto no encontrado');
-
     const afectados = await this.access.caregiverIdsForAdult(adultoId);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.alerta.deleteMany({ where: { id_adulto: adultoId } });
-      await tx.grupoDispositivo.deleteMany({ where: { id_adulto: adultoId } });
-      await tx.adultoMayor.delete({ where: { id_adulto: adultoId } });
-      await tx.dispositivo.delete({ where: { id_dispositivo: adulto.id_dispositivo } });
+
+    // Las alertas y los vínculos con grupos se borran en cascada con el adulto.
+    const adulto = await this.prisma.$transaction(async (tx) => {
+      const eliminado = await tx.adultoMayor.delete({
+        where: { id_adulto: adultoId, id_usuario_propietario: userId },
+      });
+      await tx.dispositivo.delete({ where: { id_dispositivo: eliminado.id_dispositivo } });
       await tx.auditoria.create({
         data: {
           id_usuario: userId,
@@ -89,6 +94,7 @@ export class DeviceService {
           id_entidad: String(adultoId),
         },
       });
+      return eliminado;
     });
 
     this.forgetDeviceRuntime(adulto.id_dispositivo);
@@ -168,13 +174,15 @@ export class DeviceService {
     };
   }
 
-  async obtenerDispositivosDeUsuario(userId: number) {
+  async obtenerDispositivosDeUsuario(userId: number, query?: string) {
     const adultIds = await this.access.visibleAdultIds(userId);
     const adultos = await this.prisma.adultoMayor.findMany({
       where: { id_adulto: { in: adultIds } },
       include: { dispositivo: true },
     });
-    return adultos.map((adulto) => ({
+    // Cada usuario ve pocos adultos, así que el filtro se aplica sobre esa lista ya acotada.
+    const matches = nameMatcher(query);
+    return adultos.filter((adulto) => matches(adulto.nombre)).map((adulto) => ({
       id_adulto: adulto.id_adulto,
       nombre: adulto.nombre,
       fecha_nacimiento: adulto.fecha_nacimiento,

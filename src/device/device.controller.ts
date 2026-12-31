@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Body, Patch, Param, Delete, Req, UseGuards, Sse, MessageEvent, Query } from '@nestjs/common';
 import { DeviceService } from './device.service';
 import { UpdateDeviceDto } from './dto/update-device.dto';
+import { ListDevicesQueryDto } from './dto/list-devices-query.dto';
 import { VincularDispositivoDto } from './dto/vincular-dispositivo.dto';
 import { UpdateAdultoMayorDto } from './dto/update-adulto-mayor.dto';
 import { Esp32ConnectionDto } from './dto/esp32-connection.dto';
@@ -28,8 +29,8 @@ export class DeviceController {
 
   @UseGuards(JwtAuthGuard)
   @Get('mis-dispositivos')
-  obtenerMisDispositivos(@Req() req: any) {
-    return this.deviceService.obtenerDispositivosDeUsuario(req.user.id_usuario);
+  obtenerMisDispositivos(@Req() req: any, @Query() query: ListDevicesQueryDto) {
+    return this.deviceService.obtenerDispositivosDeUsuario(req.user.id_usuario, query.q);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -110,8 +111,8 @@ export class DeviceController {
 
   @UseGuards(JwtAuthGuard)
   @Get()
-  findAll(@Req() req: any) {
-    return this.deviceService.obtenerDispositivosDeUsuario(req.user.id_usuario);
+  findAll(@Req() req: any, @Query() query: ListDevicesQueryDto) {
+    return this.deviceService.obtenerDispositivosDeUsuario(req.user.id_usuario, query.q);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -127,6 +128,7 @@ export class DeviceController {
   }
 
   @UseGuards(JwtAuthGuard)
+  // A diferencia de GET y PATCH, aquí :id es el id_adulto.
   @Delete(':id')
   remove(@Req() req: any, @Param('id') id: string) {
     return this.deviceService.stopMonitoringDevice(req.user.id_usuario, +id);

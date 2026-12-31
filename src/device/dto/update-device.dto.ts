@@ -1,5 +1,8 @@
-import { PartialType } from '@nestjs/mapped-types';
-import { CreateDeviceDto } from './create-device.dto';
+import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
-// UpdateDeviceDto hereda de CreateDeviceDto pero hace los campos opcionales
-export class UpdateDeviceDto extends PartialType(CreateDeviceDto) {}
+export class UpdateDeviceDto {
+  @IsOptional()
+  @IsNotEmpty()
+  @IsString()
+  id_dispositivo?: string; // ID del dispositivo del ESP32 (ej: "CA-001", "CA-002")
+}
