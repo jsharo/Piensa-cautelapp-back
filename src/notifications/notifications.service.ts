@@ -16,6 +16,16 @@ const alertInclude = {
   atiende: { select: { id_usuario: true, nombre: true, nombre_usuario: true, especialidad: true } },
 } as const;
 
+const EMERGENCY_FCM_TTL_MS = 60_000;
+
+type AlertNotice = {
+  id_alerta: number;
+  tipo: TipoAlerta;
+  id_adulto: number;
+  pulso?: number | null;
+  adulto?: { nombre: string; dispositivo?: { id_dispositivo: string } | null } | null;
+};
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
@@ -252,16 +262,7 @@ export class NotificationsService {
     return adults.filter((adult) => matches(adult.nombre)).map((adult) => adult.id_adulto);
   }
 
-  private async publishAlert(
-    notification: {
-      id_alerta: number;
-      tipo: TipoAlerta;
-      id_adulto: number;
-      mensaje: string | null;
-      pulso?: number | null;
-      adulto?: { nombre: string } | null;
-    },
-  ) {
+  private async publishAlert(notification: AlertNotice & { mensaje: string | null }) {
     const audience = await this.access.alertAudienceForAdult(notification.id_adulto);
     await this.notifyCaregivers(notification.id_adulto, notification, audience);
     const adultName = notification.adulto?.nombre || 'Adulto mayor';
@@ -333,21 +334,23 @@ export class NotificationsService {
       });
     }
     try {
-      const users = await this.prisma.usuario.findMany({
-        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
-        select: { id_usuario: true, fcm_token: true },
-      });
-      const tokens = users.filter((user) => user.fcm_token).map((user) => user.fcm_token as string);
-      if (tokens.length === 0) {
+      const tokensToSend = await this.currentFcmTokens(userIds);
+      if (tokensToSend.length === 0) {
         return;
       }
-      await this.firebaseService.sendMulticastNotification(tokens, online ? 'Pulsera conectada' : 'Pulsera desconectada', mensaje, {
-        tipo: tipo.toLowerCase(),
-        deviceId,
-        adultoId: String(adultId),
-        timestamp: fecha,
-        adultoNombre: adultName,
-      });
+      const response = await this.firebaseService.sendMulticastNotification(
+        tokensToSend.map((item) => item.token),
+        online ? 'Pulsera conectada' : 'Pulsera desconectada',
+        mensaje,
+        {
+          tipo: tipo.toLowerCase(),
+          deviceId,
+          adultoId: String(adultId),
+          timestamp: fecha,
+          adultoNombre: adultName,
+        },
+      );
+      this.clearInvalidTokens(response, tokensToSend);
     } catch (error) {
       this.logger.error('Error notificando el estado de la pulsera', error);
     }
@@ -355,21 +358,19 @@ export class NotificationsService {
 
   private async notifyCaregivers(
     adultoId: number,
-    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null },
+    notification: AlertNotice,
     audience: { ownerId: number | null; userIds: number[] },
   ) {
     try {
-      const users = await this.prisma.usuario.findMany({
-        where: { id_usuario: { in: audience.userIds }, fcm_token: { not: null } },
-      });
-      const ownerUsers = users.filter((user) => user.id_usuario === audience.ownerId);
-      const memberUsers = users.filter((user) => user.id_usuario !== audience.ownerId);
+      const tokensToSend = await this.currentFcmTokens(audience.userIds);
+      const ownerTokens = tokensToSend.filter((item) => item.userId === audience.ownerId);
+      const memberTokens = tokensToSend.filter((item) => item.userId !== audience.ownerId);
       if (notification.tipo === TipoAlerta.EMERGENCIA) {
-        await this.sendFCMToUsers(ownerUsers, notification, true, audience.ownerId);
-        await this.sendFCMToUsers(memberUsers, notification, false, audience.ownerId);
+        await this.sendOwnerEmergencyFcm(ownerTokens, notification);
+        await this.sendFCMToUsers(memberTokens, notification, false, audience.ownerId);
         return;
       }
-      await this.sendFCMToUsers(users, notification, false, audience.ownerId);
+      await this.sendFCMToUsers(tokensToSend, notification, false, audience.ownerId);
     } catch (error) {
       this.logger.error('Error notificando a cuidadores', error);
     }
@@ -382,13 +383,7 @@ export class NotificationsService {
     update: { estado: string; mensaje: string; estadoPaciente?: string | null; attender?: { nombre: string; usuario?: string | null } | null },
   ) {
     try {
-      const users = await this.prisma.usuario.findMany({
-        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
-        select: { id_usuario: true, fcm_token: true },
-      });
-      const tokensToSend = users
-        .filter((user) => user.fcm_token)
-        .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario }));
+      const tokensToSend = await this.currentFcmTokens(userIds);
       if (tokensToSend.length === 0) {
         return;
       }
@@ -414,15 +409,43 @@ export class NotificationsService {
     }
   }
 
+  private async sendOwnerEmergencyFcm(
+    tokensToSend: Array<{ token: string; userId: number }>,
+    notification: AlertNotice,
+  ) {
+    if (tokensToSend.length === 0) {
+      return;
+    }
+    const adultoNombre = notification.adulto?.nombre || 'Adulto Mayor';
+    const title = 'EMERGENCIA';
+    const body = alertMessage(TipoAlerta.EMERGENCIA, adultoNombre);
+    const response = await this.firebaseService.sendMulticastNotification(
+      tokensToSend.map((item) => item.token),
+      title,
+      body,
+      {
+        type: 'EMERGENCY_FULLSCREEN',
+        alertId: String(notification.id_alerta),
+        deviceId: notification.adulto?.dispositivo?.id_dispositivo || '',
+        adultoNombre,
+        bpm: notification.pulso != null ? String(notification.pulso) : '',
+        estado: 'ESPERANDO',
+        fullscreen: 'true',
+        tipo: 'emergencia',
+        notificationId: String(notification.id_alerta),
+        pantalla_completa: 'true',
+      },
+      { dataOnly: true, ttlMs: EMERGENCY_FCM_TTL_MS },
+    );
+    this.clearInvalidTokens(response, tokensToSend);
+  }
+
   private async sendFCMToUsers(
-    users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>,
-    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null },
+    tokensToSend: Array<{ token: string; userId: number }>,
+    notification: AlertNotice,
     pantallaCompleta: boolean,
     ownerId: number | null,
   ) {
-    const tokensToSend = users
-      .filter((user) => user.fcm_token)
-      .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario }));
     if (tokensToSend.length === 0) {
       return;
     }
@@ -443,11 +466,28 @@ export class NotificationsService {
         timestamp: new Date().toISOString(),
         adultoNombre,
         pantalla_completa: pantallaCompleta ? 'true' : 'false',
+        fullscreen: pantallaCompleta ? 'true' : 'false',
         id_usuario_dueno: ownerId != null ? String(ownerId) : '',
-        destinatario_pantalla_completa: pantallaCompleta && ownerId != null ? String(ownerId) : '',
+        alertId: String(notification.id_alerta),
+        deviceId: notification.adulto?.dispositivo?.id_dispositivo || '',
+        bpm: notification.pulso != null ? String(notification.pulso) : '',
+        estado: 'ESPERANDO',
       },
     );
     this.clearInvalidTokens(response, tokensToSend);
+  }
+
+  private async currentFcmTokens(userIds: number[]): Promise<Array<{ token: string; userId: number }>> {
+    if (userIds.length === 0) {
+      return [];
+    }
+    const users = await this.prisma.usuario.findMany({
+      where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
+      select: { id_usuario: true, fcm_token: true },
+    });
+    return users
+      .map((user) => ({ token: user.fcm_token?.trim() || '', userId: user.id_usuario }))
+      .filter((item) => item.token.length > 0);
   }
 
   private clearInvalidTokens(
@@ -458,16 +498,24 @@ export class NotificationsService {
       return;
     }
     response.responses.forEach((resp, idx) => {
-      if (!resp.success && resp.error) {
-        const errorCode = (resp.error as { code?: string }).code;
-        if (errorCode === 'messaging/invalid-registration-token' || errorCode === 'messaging/registration-token-not-registered') {
-          this.prisma.usuario.update({
-            where: { id_usuario: tokensToSend[idx].userId },
-            data: { fcm_token: null },
-          }).catch((err) => this.logger.error('Error limpiando token inválido', err));
-        }
+      if (!resp.success && this.isInvalidFcmToken(resp.error) && tokensToSend[idx]) {
+        this.prisma.usuario.update({
+          where: { id_usuario: tokensToSend[idx].userId },
+          data: { fcm_token: null },
+        }).catch((err) => this.logger.error('Error limpiando token inválido', err));
       }
     });
+  }
+
+  private isInvalidFcmToken(error: unknown): boolean {
+    const code = String((error as { code?: string })?.code || '');
+    const message = String((error as { message?: string })?.message || '');
+    return (
+      code === 'messaging/invalid-registration-token'
+      || code === 'messaging/registration-token-not-registered'
+      || code === 'UNREGISTERED'
+      || message.includes('UNREGISTERED')
+    );
   }
 
   private attenderLabel(attender?: { nombre: string; usuario?: string | null } | null): string {
