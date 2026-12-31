@@ -97,7 +97,8 @@ describe('Alertas de ayuda y emergencia', () => {
       atendido_por_usuario: 'luis',
     });
     expect(events[1].userId).toBe(8);
-    expect(events[0].mensaje).toContain('Luis (@luis)');
+    expect(events[0].mensaje).toBe('Luis está atendiendo esta solicitud de ayuda');
+    expect(events[1].mensaje).toBe('Luis está atendiendo esta solicitud de ayuda');
   });
 
   it('no deja finalizar una alerta de ayuda', async () => {

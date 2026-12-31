@@ -131,11 +131,11 @@ export class NotificationsService {
     }
     const notification = await this.findOneForUser(userId, id);
     const attender = notification.atendido_por;
-    const who = this.attenderLabel(attender);
+    const nombre = attender?.nombre || 'Un cuidador';
     const mensaje =
       current.tipo === TipoAlerta.AYUDA
-        ? `${who} está atendiendo la solicitud de ayuda.`
-        : `${who} ya está yendo a atender esta emergencia.`;
+        ? `${nombre} está atendiendo esta solicitud de ayuda`
+        : `${this.attenderLabel(attender)} ya está yendo a atender esta emergencia.`;
     await this.publishStatus(current.id_adulto, id, {
       estado: 'ATENDIENDO',
       mensaje,
