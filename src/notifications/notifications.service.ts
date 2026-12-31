@@ -55,6 +55,7 @@ export class NotificationsService {
     }
 
     const tipo = filters?.tipo === 'EMERGENCIA' || filters?.tipo === 'AYUDA' ? filters.tipo : undefined;
+    // AYUDA se lista aunque haya quedado en Esperando, Atendiendo o Finalizado.
     const rows = await this.prisma.alerta.findMany({
       where: {
         id_adulto: { in: adultIds },
@@ -113,6 +114,9 @@ export class NotificationsService {
       throw new NotFoundException('Alerta no encontrada');
     }
     await this.access.assertCanViewAdult(userId, current.id_adulto);
+    if (current.tipo === TipoAlerta.AYUDA) {
+      throw new BadRequestException('Las alertas de ayuda no usan el flujo de atención');
+    }
 
     const updated = await this.prisma.alerta.updateMany({
       where: { id_alerta: id, estado: EstadoAlerta.ESPERANDO },
@@ -123,7 +127,7 @@ export class NotificationsService {
       },
     });
     if (updated.count === 0) {
-      throw new BadRequestException('Esta alerta ya está siendo atendida');
+      throw new BadRequestException('Un cuidador ya está yendo a atender esta emergencia');
     }
     const notification = await this.findOneForUser(userId, id);
     await this.publishStatus(current.id_adulto, id, 'ATENDIENDO');
@@ -136,6 +140,9 @@ export class NotificationsService {
       throw new NotFoundException('Alerta no encontrada');
     }
     await this.access.assertCanViewAdult(userId, current.id_adulto);
+    if (current.tipo === TipoAlerta.AYUDA) {
+      throw new BadRequestException('Las alertas de ayuda no usan el flujo de atención');
+    }
     if (current.id_usuario_atiende !== userId) {
       throw new ForbiddenException('Solo quien atiende puede finalizar la alerta');
     }
@@ -255,6 +262,44 @@ export class NotificationsService {
         mensaje: estado,
         fecha_hora: new Date().toISOString(),
       });
+    }
+  }
+
+  async notifyDevicePresence(adultId: number, adultName: string, deviceId: string, online: boolean) {
+    const userIds = await this.access.caregiverIdsForAdult(adultId);
+    const tipo = online ? 'DISPOSITIVO_CONECTADO' : 'DISPOSITIVO_DESCONECTADO';
+    const mensaje = online
+      ? `La pulsera de ${adultName} se conectó.`
+      : `La pulsera de ${adultName} se desconectó.`;
+    const fecha = new Date().toISOString();
+    for (const userId of userIds) {
+      this.events.emitNotification({
+        id_notificacion: 0,
+        userId,
+        tipo,
+        usuario: adultName,
+        mensaje,
+        fecha_hora: fecha,
+      });
+    }
+    try {
+      const users = await this.prisma.usuario.findMany({
+        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
+        select: { id_usuario: true, fcm_token: true },
+      });
+      const tokens = users.filter((user) => user.fcm_token).map((user) => user.fcm_token as string);
+      if (tokens.length === 0) {
+        return;
+      }
+      await this.firebaseService.sendMulticastNotification(tokens, online ? 'Pulsera conectada' : 'Pulsera desconectada', mensaje, {
+        tipo: tipo.toLowerCase(),
+        deviceId,
+        adultoId: String(adultId),
+        timestamp: fecha,
+        adultoNombre: adultName,
+      });
+    } catch (error) {
+      this.logger.error('Error notificando el estado de la pulsera', error);
     }
   }
 

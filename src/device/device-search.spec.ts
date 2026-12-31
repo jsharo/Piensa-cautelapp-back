@@ -37,6 +37,7 @@ describe('Búsqueda y eliminación de dispositivos', () => {
         findUnique: jest.fn(({ where }) => Promise.resolve(rows.find((r) => r.id_adulto === where.id_adulto) ?? null)),
       },
       grupoDispositivo: { findMany: jest.fn().mockResolvedValue([{ id_adulto: 2 }]) },
+      dispositivo: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((work) => work(tx)),
     };
     const access = new CareAccessService(prisma);

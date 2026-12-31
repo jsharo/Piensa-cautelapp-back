@@ -16,7 +16,12 @@ describe('Pulso periódico y listado de dispositivos', () => {
       adultoMayor: { findMany: jest.fn() },
       grupoDispositivo: { findMany: jest.fn().mockResolvedValue([]) },
       dispositivo: {
-        findUnique: jest.fn().mockResolvedValue({ id_dispositivo: 'CA-1', adulto: { id_adulto: 7, nombre: 'Ana' } }),
+        findUnique: jest.fn().mockResolvedValue({
+          id_dispositivo: 'CA-1',
+          online_status: true,
+          last_seen: new Date(),
+          adulto: { id_adulto: 7, nombre: 'Ana' },
+        }),
         update: jest.fn().mockResolvedValue({}),
       },
     };
@@ -25,7 +30,7 @@ describe('Pulso periódico y listado de dispositivos', () => {
     const bus = new DeviceEventsService();
     events = [];
     bus.notification$.subscribe((event) => events.push(event));
-    service = new DeviceService(prisma, bus, access, {} as any, {} as any);
+    service = new DeviceService(prisma, bus, access, { notifyDevicePresence: jest.fn() } as any, {} as any);
   });
 
   afterEach(() => {

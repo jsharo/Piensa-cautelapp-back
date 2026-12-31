@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { Prisma, RolGrupo } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { CareAccessService } from '../access/care-access.service';
 import { nameMatcher } from '../device/name-search';
@@ -44,7 +44,7 @@ export class SharedGroupService {
             codigo_invitacion: code,
             id_usuario_creador: userId,
             miembros: {
-              create: { id_usuario: userId, id_usuario_invito: null },
+              create: { id_usuario: userId, id_usuario_invito: null, rol: RolGrupo.ADMINISTRADOR },
             },
           },
         });
@@ -74,12 +74,21 @@ export class SharedGroupService {
       return this.groupWithMembers(group.id_grupo, userId);
     }
 
+    const usuario = await this.prisma.usuario.findUnique({
+      where: { id_usuario: userId },
+      select: { id_usuario: true },
+    });
+    if (!usuario) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
     try {
       await this.prisma.grupoMiembro.create({
         data: {
           id_grupo: group.id_grupo,
           id_usuario: userId,
           id_usuario_invito: group.id_usuario_creador,
+          rol: RolGrupo.MIEMBRO,
         },
       });
     } catch (error) {
@@ -138,7 +147,10 @@ export class SharedGroupService {
     if (!group) throw new NotFoundException('Grupo no encontrado');
     await this.assertMember(groupId, userId);
 
-    if (group.id_usuario_creador === userId) {
+    const membership = await this.prisma.grupoMiembro.findUnique({
+      where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
+    });
+    if (membership?.rol === RolGrupo.ADMINISTRADOR || group.id_usuario_creador === userId) {
       const successor = await this.prisma.grupoMiembro.findFirst({
         where: { id_grupo: groupId, id_usuario: { not: userId } },
         orderBy: { unido_en: 'asc' },
@@ -149,15 +161,19 @@ export class SharedGroupService {
       }
       await this.prisma.$transaction(async (tx) => {
         await this.unshareOwnedDevices(tx, groupId, userId);
+        await tx.grupoMiembro.delete({
+          where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
+        });
+        await tx.grupoMiembro.update({
+          where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: successor.id_usuario } },
+          data: { rol: RolGrupo.ADMINISTRADOR },
+        });
         await tx.grupo.update({
           where: { id_grupo: groupId },
           data: { id_usuario_creador: successor.id_usuario },
         });
-        await tx.grupoMiembro.delete({
-          where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
-        });
       });
-      return { message: 'Saliste del grupo y el creador pasó a otro miembro' };
+      return { message: 'Saliste del grupo y el administrador pasó a otro miembro' };
     }
 
     await this.prisma.$transaction(async (tx) => {
@@ -176,15 +192,13 @@ export class SharedGroupService {
     });
     if (!group) throw new NotFoundException('Grupo no encontrado');
     await this.assertMember(groupId, requesterId);
-    if (group.id_usuario_creador !== requesterId) {
-      throw new ForbiddenException('Solo el creador del grupo puede expulsar miembros');
-    }
-    if (memberIdToRemove === group.id_usuario_creador) {
-      throw new BadRequestException('No se puede expulsar al creador del grupo');
-    }
-    const memberExists = group.miembros.some((member) => member.id_usuario === memberIdToRemove);
-    if (!memberExists) {
+    await this.assertAdmin(groupId, requesterId);
+    const target = group.miembros.find((member) => member.id_usuario === memberIdToRemove);
+    if (!target) {
       throw new NotFoundException('El usuario no es miembro del grupo');
+    }
+    if (target.rol === RolGrupo.ADMINISTRADOR || memberIdToRemove === group.id_usuario_creador) {
+      throw new BadRequestException('No se puede expulsar al administrador del grupo');
     }
     await this.prisma.$transaction(async (tx) => {
       await this.unshareOwnedDevices(tx, groupId, memberIdToRemove);
@@ -210,8 +224,8 @@ export class SharedGroupService {
         user_id: member.id_usuario,
         invited_by: member.id_usuario_invito,
         joined_at: member.unido_en,
-        is_creator: member.id_usuario === group.id_usuario_creador,
-        role: member.id_usuario === group.id_usuario_creador ? 'CREADOR' : 'MIEMBRO',
+        is_creator: this.isAdmin(member, group.id_usuario_creador),
+        role: this.memberRole(member, group.id_usuario_creador),
         user: {
           ...member.usuario,
           imagen: member.usuario.foto_url,
@@ -321,6 +335,15 @@ export class SharedGroupService {
     }
   }
 
+  private async assertAdmin(groupId: number, userId: number): Promise<void> {
+    const member = await this.prisma.grupoMiembro.findUnique({
+      where: { id_grupo_id_usuario: { id_grupo: groupId, id_usuario: userId } },
+    });
+    if (!member || member.rol !== RolGrupo.ADMINISTRADOR) {
+      throw new ForbiddenException('Solo el administrador del grupo puede hacer esto');
+    }
+  }
+
   private async unshareOwnedDevices(tx: Prisma.TransactionClient, groupId: number, userId: number) {
     await tx.grupoDispositivo.deleteMany({
       where: {
@@ -340,11 +363,22 @@ export class SharedGroupService {
   }
 
   private normalizeCode(code: string) {
-    const normalized = code.trim().toLowerCase();
+    const normalized = code.replace(/\s+/g, '').toLowerCase();
     if (!/^[0-9a-f]{8}$/.test(normalized)) {
       throw new BadRequestException('Código de grupo inválido');
     }
     return normalized;
+  }
+
+  private memberRole(member: { id_usuario: number; rol?: RolGrupo | null }, creatorId: number): RolGrupo {
+    if (member.rol === RolGrupo.ADMINISTRADOR || member.rol === RolGrupo.MIEMBRO) {
+      return member.rol;
+    }
+    return member.id_usuario === creatorId ? RolGrupo.ADMINISTRADOR : RolGrupo.MIEMBRO;
+  }
+
+  private isAdmin(member: { id_usuario: number; rol?: RolGrupo | null }, creatorId: number): boolean {
+    return this.memberRole(member, creatorId) === RolGrupo.ADMINISTRADOR;
   }
 
   private async groupWithMembers(groupId: number, userId: number) {
@@ -356,23 +390,24 @@ export class SharedGroupService {
   }
 
   private toLegacyGroup(group: GroupRecord, userId: number) {
-    const isCreator = group.id_usuario_creador === userId;
+    const self = group.miembros.find((member) => member.id_usuario === userId);
+    const isAdmin = self ? this.isAdmin(self, group.id_usuario_creador) : group.id_usuario_creador === userId;
     return {
       id: group.id_grupo,
       name: group.nombre,
       code: group.codigo_invitacion,
       created_by: group.id_usuario_creador,
       created_at: group.created_at,
-      role: isCreator ? 'CREADOR' : 'MIEMBRO',
-      is_creator: isCreator,
+      role: isAdmin ? RolGrupo.ADMINISTRADOR : RolGrupo.MIEMBRO,
+      is_creator: isAdmin,
       members: group.miembros.map((member) => ({
         id: `${member.id_grupo}-${member.id_usuario}`,
         group_id: member.id_grupo,
         user_id: member.id_usuario,
         invited_by: member.id_usuario_invito,
         joined_at: member.unido_en,
-        is_creator: member.id_usuario === group.id_usuario_creador,
-        role: member.id_usuario === group.id_usuario_creador ? 'CREADOR' : 'MIEMBRO',
+        is_creator: this.isAdmin(member, group.id_usuario_creador),
+        role: this.memberRole(member, group.id_usuario_creador),
         user: {
           ...member.usuario,
           imagen: member.usuario.foto_url,

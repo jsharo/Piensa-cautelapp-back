@@ -22,12 +22,13 @@ export class CreateGroupDto {
 }
 
 export class JoinGroupDto {
+  @IsOptional()
   @Transform(toInt)
   @IsInt()
   @Min(1)
-  userId!: number;
+  userId?: number;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(({ value }) => (typeof value === 'string' ? value.replace(/\s+/g, '').toLowerCase() : value))
   @IsString()
   @Matches(/^[0-9a-f]{8}$/, { message: 'Código de grupo inválido' })
   code!: string;

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { TipoAlerta } from '@prisma/client';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { VincularDispositivoDto } from './dto/vincular-dispositivo.dto';
@@ -19,9 +19,12 @@ import { nameMatcher } from './name-search';
 const MAX_DB_INT = 2147483647;
 
 @Injectable()
-export class DeviceService {
+export class DeviceService implements OnModuleInit, OnModuleDestroy {
   private deviceHeartbeats = new Map<string, NodeJS.Timeout>();
-  private readonly DISCONNECT_TIMEOUT_MS = 10000;
+  private setupNotices = new Map<string, number>();
+  // La pulsera envía datos cada 5 s y el HTTP puede tardar hasta 10 s.
+  private readonly DISCONNECT_TIMEOUT_MS = 30000;
+  private readonly SETUP_NOTICE_MS = 10000;
 
   constructor(
     private prisma: PrismaService,
@@ -31,13 +34,43 @@ export class DeviceService {
     private media: CloudinaryService,
   ) {}
 
+  async onModuleInit() {
+    const devices = await this.prisma.dispositivo.findMany({
+      where: { online_status: true },
+      select: { id_dispositivo: true, last_seen: true },
+    });
+    const now = Date.now();
+    for (const device of devices) {
+      const elapsed = device.last_seen ? now - device.last_seen.getTime() : this.DISCONNECT_TIMEOUT_MS;
+      const remaining = this.DISCONNECT_TIMEOUT_MS - elapsed;
+      this.scheduleDisconnect(device.id_dispositivo, remaining > 0 ? remaining : 0);
+    }
+  }
+
+  onModuleDestroy() {
+    for (const timeoutId of this.deviceHeartbeats.values()) {
+      clearTimeout(timeoutId);
+    }
+    this.deviceHeartbeats.clear();
+  }
+
   private updateDeviceHeartbeat(deviceId: string) {
-    const existing = this.deviceHeartbeats.get(deviceId);
-    clearTimeout(existing);
+    this.scheduleDisconnect(deviceId, this.DISCONNECT_TIMEOUT_MS);
+  }
+
+  private scheduleDisconnect(deviceId: string, delayMs: number) {
+    clearTimeout(this.deviceHeartbeats.get(deviceId));
     const timeoutId = setTimeout(() => {
       void this.handleDeviceTimeout(deviceId);
-    }, this.DISCONNECT_TIMEOUT_MS);
+    }, delayMs);
     this.deviceHeartbeats.set(deviceId, timeoutId);
+  }
+
+  private isRecentlyOnline(device: { online_status: boolean; last_seen: Date | null } | null) {
+    if (!device?.online_status || !device.last_seen) {
+      return false;
+    }
+    return Date.now() - device.last_seen.getTime() < this.DISCONNECT_TIMEOUT_MS;
   }
 
   private async handleDeviceTimeout(deviceId: string) {
@@ -49,17 +82,69 @@ export class DeviceService {
       this.deviceHeartbeats.delete(deviceId);
       return;
     }
-    await this.prisma.dispositivo.update({
-      where: { id_dispositivo: deviceId },
-      data: { online_status: false, last_seen: new Date() },
-    });
-    if (dispositivo.adulto) {
-      const userIds = await this.access.caregiverIdsForAdult(dispositivo.adulto.id_adulto);
-      if (userIds.length > 0) {
-        this.deviceEventsService.emitDeviceDisconnection(deviceId, userIds);
+    if (dispositivo.last_seen) {
+      const elapsed = Date.now() - dispositivo.last_seen.getTime();
+      if (elapsed < this.DISCONNECT_TIMEOUT_MS) {
+        this.scheduleDisconnect(deviceId, this.DISCONNECT_TIMEOUT_MS - elapsed);
+        return;
       }
     }
     this.deviceHeartbeats.delete(deviceId);
+    if (!dispositivo.online_status) {
+      return;
+    }
+    await this.prisma.dispositivo.update({
+      where: { id_dispositivo: deviceId },
+      data: { online_status: false },
+    });
+    if (dispositivo.adulto) {
+      await this.announcePresence(deviceId, dispositivo.adulto.id_adulto, dispositivo.adulto.nombre, false);
+    }
+  }
+
+  private async announcePresence(
+    deviceId: string,
+    adultId: number,
+    adultName: string,
+    online: boolean,
+    connection?: { ssid: string; ip?: string; rssi: number },
+  ) {
+    const userIds = await this.access.caregiverIdsForAdult(adultId);
+    if (userIds.length === 0) {
+      return;
+    }
+    if (online) {
+      for (const userId of userIds) {
+        this.deviceEventsService.emitDeviceConnection({
+          deviceId,
+          userId,
+          ssid: connection?.ssid ?? '',
+          ip: connection?.ip,
+          rssi: connection?.rssi ?? 0,
+          status: 'connected',
+        });
+      }
+    } else {
+      this.deviceEventsService.emitDeviceDisconnection(deviceId, userIds);
+    }
+    await this.notifications.notifyDevicePresence(adultId, adultName, deviceId, online);
+  }
+
+  private emitSetupConnection(dto: Esp32ConnectionDto, userId: number) {
+    const key = `${dto.deviceId}:${userId}`;
+    const previous = this.setupNotices.get(key) ?? 0;
+    if (Date.now() - previous < this.SETUP_NOTICE_MS) {
+      return;
+    }
+    this.setupNotices.set(key, Date.now());
+    this.deviceEventsService.emitDeviceConnection({
+      deviceId: dto.deviceId,
+      userId,
+      ssid: dto.ssid,
+      ip: dto.ip,
+      rssi: dto.rssi || 0,
+      status: 'connected',
+    });
   }
 
   async findOne(id: string) {
@@ -220,6 +305,7 @@ export class DeviceService {
   async handleEsp32Connection(dto: Esp32ConnectionDto) {
     this.updateDeviceHeartbeat(dto.deviceId);
     const existing = await this.prisma.dispositivo.findUnique({ where: { id_dispositivo: dto.deviceId } });
+    const wasOnline = this.isRecentlyOnline(existing);
     if (existing) {
       await this.prisma.dispositivo.update({
         where: { id_dispositivo: dto.deviceId },
@@ -228,25 +314,23 @@ export class DeviceService {
     }
     const linked = await this.prisma.adultoMayor.findUnique({
       where: { id_dispositivo: dto.deviceId },
-      select: { id_adulto: true },
+      select: { id_adulto: true, nombre: true },
     });
     // Una pulsera aún sin vincular avisa solo a quien la está configurando por BLE,
     // para que la app pueda abrir el perfil del adulto mayor.
     const setupUserId = Number(dto.userId);
-    const userIds = linked
-      ? await this.access.caregiverIdsForAdult(linked.id_adulto)
-      : Number.isSafeInteger(setupUserId) && setupUserId > 0
-        ? [setupUserId]
-        : [];
-    for (const userId of userIds) {
-      this.deviceEventsService.emitDeviceConnection({
-        deviceId: dto.deviceId,
-        userId,
+    const hasSetupUser = Number.isSafeInteger(setupUserId) && setupUserId > 0;
+    if (linked && !wasOnline) {
+      await this.announcePresence(dto.deviceId, linked.id_adulto, linked.nombre, true, {
         ssid: dto.ssid,
         ip: dto.ip,
         rssi: dto.rssi || 0,
-        status: 'connected',
       });
+    } else if (hasSetupUser) {
+      const caregivers = linked ? await this.access.caregiverIdsForAdult(linked.id_adulto) : [];
+      if (!linked || caregivers.includes(setupUserId)) {
+        this.emitSetupConnection(dto, setupUserId);
+      }
     }
     return {
       success: true,
@@ -286,11 +370,15 @@ export class DeviceService {
     const bpm = validPulse(dto.max_bpm);
     const avgBpm = validPulse(dto.max_avg_bpm);
     const pulso = avgBpm ?? bpm;
+    const wasOnline = this.isRecentlyOnline(dispositivo);
     // Sin lectura válida la pulsera igual queda en línea y conserva su último pulso.
     await this.prisma.dispositivo.update({
       where: { id_dispositivo: dto.deviceId },
       data: { online_status: true, last_seen: new Date(), ...(pulso !== null && { ultimo_pulso: pulso }) },
     });
+    if (!wasOnline) {
+      await this.announcePresence(dto.deviceId, dispositivo.adulto.id_adulto, dispositivo.adulto.nombre, true);
+    }
 
     const userIds = await this.access.caregiverIdsForAdult(dispositivo.adulto.id_adulto);
     for (const userId of userIds) {
@@ -324,10 +412,15 @@ export class DeviceService {
       throw new NotFoundException('Dispositivo no vinculado');
     }
     const pulso = validPulse(bpm);
+    const dispositivo = await this.prisma.dispositivo.findUnique({ where: { id_dispositivo: deviceId } });
+    const wasOnline = this.isRecentlyOnline(dispositivo);
     await this.prisma.dispositivo.update({
       where: { id_dispositivo: deviceId },
       data: { online_status: true, last_seen: new Date(), ...(pulso !== null && { ultimo_pulso: pulso }) },
     });
+    if (!wasOnline) {
+      await this.announcePresence(deviceId, adulto.id_adulto, adulto.nombre, true);
+    }
     const mensaje = alertMessage(tipo, adulto.nombre);
     const alerta = await this.notifications.createDeviceAlert({ adultId: adulto.id_adulto, tipo, mensaje, pulso });
 
@@ -348,5 +441,10 @@ export class DeviceService {
   private forgetDeviceRuntime(deviceId: string) {
     clearTimeout(this.deviceHeartbeats.get(deviceId));
     this.deviceHeartbeats.delete(deviceId);
+    for (const key of this.setupNotices.keys()) {
+      if (key.startsWith(`${deviceId}:`)) {
+        this.setupNotices.delete(key);
+      }
+    }
   }
 }

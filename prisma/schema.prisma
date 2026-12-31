@@ -24,6 +24,11 @@ enum CategoriaAlarma {
   OTRO
 }
 
+enum RolGrupo {
+  ADMINISTRADOR
+  MIEMBRO
+}
+
 model Usuario {
   id_usuario      Int      @id @default(autoincrement())
   nombre          String
@@ -134,6 +139,7 @@ model GrupoMiembro {
   id_grupo           Int
   id_usuario         Int
   id_usuario_invito  Int?
+  rol                RolGrupo @default(MIEMBRO)
   unido_en           DateTime @default(now()) @db.Timestamptz(3)
 
   grupo    Grupo    @relation(fields: [id_grupo], references: [id_grupo], onDelete: Cascade)
@@ -142,6 +148,7 @@ model GrupoMiembro {
 
   @@id([id_grupo, id_usuario])
   @@index([id_usuario])
+  @@index([id_grupo, rol])
   @@map("grupo_miembro")
 }
 

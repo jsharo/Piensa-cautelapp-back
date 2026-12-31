@@ -16,7 +16,10 @@ describe('Alertas de la pulsera', () => {
     jest.useFakeTimers();
     prisma = {
       adultoMayor: { findUnique: jest.fn().mockResolvedValue(adulto) },
-      dispositivo: { update: jest.fn().mockResolvedValue({}) },
+      dispositivo: {
+        findUnique: jest.fn().mockResolvedValue({ id_dispositivo: 'CA-1', online_status: true, last_seen: new Date() }),
+        update: jest.fn().mockResolvedValue({}),
+      },
       alerta: { create: jest.fn(({ data }) => Promise.resolve({ id_alerta: 1, ...data, adulto })) },
       usuario: { findMany: jest.fn().mockResolvedValue([]) },
     };

@@ -13,7 +13,8 @@ type AuthRequest = { user?: { id_usuario?: number } };
 
 function requireSelf(req: AuthRequest, rawId: unknown): number {
   const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0 || req.user?.id_usuario !== id) {
+  const authId = Number(req.user?.id_usuario);
+  if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(authId) || authId !== id) {
     throw new ForbiddenException('No tienes permiso para realizar esta acción');
   }
   return id;
@@ -39,7 +40,8 @@ export class SharedGroupController {
 
   @Post('join')
   async joinGroup(@Req() req: AuthRequest, @Body() dto: JoinGroupDto) {
-    return this.sharedGroupService.joinGroupByCode(requireSelf(req, dto.userId), dto.code);
+    // La cuenta autenticada es quien se une. El userId del cuerpo queda solo por compatibilidad.
+    return this.sharedGroupService.joinGroupByCode(requireUser(req), dto.code);
   }
 
   @Get('my/:userId')
