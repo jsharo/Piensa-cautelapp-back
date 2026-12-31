@@ -7,6 +7,7 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { CareAccessService } from '../access/care-access.service';
 import { DeviceEventsService } from '../device/device-events.service';
 import { alertMessage, displayAlertMessage } from './alert-message';
+import { validPulse } from './valid-pulse';
 import { guayaquilDayKey, guayaquilMonthRange } from './guayaquil-range';
 
 const alertInclude = {
@@ -36,13 +37,13 @@ export class NotificationsService {
       data: {
         id_adulto: createNotificationDto.id_adulto,
         tipo,
-        pulso: createNotificationDto.pulso,
+        pulso: validPulse(createNotificationDto.pulso),
         mensaje: createNotificationDto.mensaje?.trim() || alertMessage(tipo, adult?.nombre || 'Adulto mayor'),
         creada_en: createNotificationDto.fecha_hora ? new Date(createNotificationDto.fecha_hora) : new Date(),
       },
       include: alertInclude,
     });
-    await this.publishAlert(notification, false);
+    await this.publishAlert(notification);
     return this.toLegacy(notification);
   }
 
@@ -172,9 +173,7 @@ export class NotificationsService {
       throw new NotFoundException(`No se encontró un adulto asociado al dispositivo ${deviceId}`);
     }
 
-    const resolvedTipo =
-      dto.tipo ?? (dto.tipo_alerta === 'manual' ? 'AYUDA' : 'EMERGENCIA');
-    const tipo = resolvedTipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
+    const tipo = dto.tipo === 'AYUDA' ? TipoAlerta.AYUDA : TipoAlerta.EMERGENCIA;
 
     const notification = await this.prisma.alerta.create({
       data: {
@@ -185,7 +184,7 @@ export class NotificationsService {
       },
       include: alertInclude,
     });
-    await this.publishAlert(notification, false);
+    await this.publishAlert(notification);
     return { success: true, id_notificacion: notification.id_alerta };
   }
 
@@ -193,8 +192,7 @@ export class NotificationsService {
     adultId: number;
     tipo: TipoAlerta;
     mensaje: string;
-    pulso?: number;
-    spo2?: number;
+    pulso: number | null;
   }) {
     const notification = await this.prisma.alerta.create({
       data: {
@@ -202,7 +200,6 @@ export class NotificationsService {
         tipo: params.tipo,
         mensaje: params.mensaje,
         pulso: params.pulso,
-        spo2: params.spo2,
       },
       include: alertInclude,
     });
@@ -212,7 +209,6 @@ export class NotificationsService {
 
   private async publishAlert(
     notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; mensaje: string | null; adulto?: { nombre: string } | null },
-    statusOnly: boolean,
   ) {
     await this.notifyCaregivers(notification.id_adulto, notification);
     const userIds = await this.access.caregiverIdsForAdult(notification.id_adulto);
@@ -221,7 +217,7 @@ export class NotificationsService {
       this.events.emitNotification({
         id_notificacion: notification.id_alerta,
         userId,
-        tipo: statusOnly ? 'ALERT_UPDATED' : notification.tipo,
+        tipo: notification.tipo,
         usuario: adultName,
         mensaje: displayAlertMessage(notification.tipo, adultName, notification.mensaje),
         fecha_hora: new Date().toISOString(),

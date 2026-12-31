@@ -11,12 +11,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DeviceEventsService } from './device-events.service';
 import { CareAccessService } from '../access/care-access.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { alertMessage } from '../notifications/alert-message';
+import { validPulse } from '../notifications/valid-pulse';
 import { CloudinaryService } from '../media/cloudinary.service';
 
 @Injectable()
 export class DeviceService {
   private connectedDevices = new Map<string, { deviceId: string; ssid: string; ip: string; rssi?: number; userId?: string }>();
-  private deviceHeartbeats = new Map<string, { lastSeen: Date; deviceId: string; timeoutId?: NodeJS.Timeout }>();
+  private deviceHeartbeats = new Map<string, NodeJS.Timeout>();
   private readonly DISCONNECT_TIMEOUT_MS = 10000;
 
   constructor(
@@ -29,13 +31,11 @@ export class DeviceService {
 
   private updateDeviceHeartbeat(deviceId: string) {
     const existing = this.deviceHeartbeats.get(deviceId);
-    if (existing?.timeoutId) {
-      clearTimeout(existing.timeoutId);
-    }
+    clearTimeout(existing);
     const timeoutId = setTimeout(() => {
       void this.handleDeviceTimeout(deviceId);
     }, this.DISCONNECT_TIMEOUT_MS);
-    this.deviceHeartbeats.set(deviceId, { lastSeen: new Date(), deviceId, timeoutId });
+    this.deviceHeartbeats.set(deviceId, timeoutId);
   }
 
   private async handleDeviceTimeout(deviceId: string) {
@@ -334,55 +334,36 @@ export class DeviceService {
   }
 
   async handleEsp32MpuAlert(dto: Esp32MpuAlertDto) {
-    this.updateDeviceHeartbeat(dto.deviceId);
-    const adulto = await this.requireLinkedAdult(dto.deviceId);
-    await this.prisma.dispositivo.update({
-      where: { id_dispositivo: dto.deviceId },
-      data: { online_status: true, last_seen: new Date(), ultimo_pulso: dto.bpm },
-    });
-    const alerta = await this.notifications.createDeviceAlert({
-      adultId: adulto.id_adulto,
-      tipo: TipoAlerta.EMERGENCIA,
-      mensaje: `${adulto.nombre} se ha caído.`,
-      pulso: dto.bpm,
-    });
-    await this.emitAlert(adulto.id_adulto, adulto.nombre, alerta.id_alerta, 'EMERGENCIA', alerta.mensaje || '', dto.bpm);
+    await this.recordDeviceAlert(dto.deviceId, TipoAlerta.EMERGENCIA, dto.bpm);
     return { success: true, message: 'Alerta de emergencia procesada', deviceId: dto.deviceId };
   }
 
   async handleEsp32ButtonAlert(dto: Esp32ButtonAlertDto) {
-    this.updateDeviceHeartbeat(dto.deviceId);
-    const adulto = await this.requireLinkedAdult(dto.deviceId);
-    await this.prisma.dispositivo.update({
-      where: { id_dispositivo: dto.deviceId },
-      data: { online_status: true, last_seen: new Date(), ultimo_pulso: dto.bpm },
-    });
-    const alerta = await this.notifications.createDeviceAlert({
-      adultId: adulto.id_adulto,
-      tipo: TipoAlerta.AYUDA,
-      mensaje: `${adulto.nombre} necesita ayuda.`,
-      pulso: dto.bpm,
-    });
-    await this.emitAlert(adulto.id_adulto, adulto.nombre, alerta.id_alerta, 'AYUDA', alerta.mensaje || '', dto.bpm);
+    await this.recordDeviceAlert(dto.deviceId, TipoAlerta.AYUDA, dto.bpm);
     return { success: true, message: 'Alerta de ayuda procesada', deviceId: dto.deviceId };
   }
 
-  private async requireLinkedAdult(deviceId: string) {
+  private async recordDeviceAlert(deviceId: string, tipo: TipoAlerta, bpm: number) {
+    this.updateDeviceHeartbeat(deviceId);
     const adulto = await this.prisma.adultoMayor.findUnique({ where: { id_dispositivo: deviceId } });
     if (!adulto) {
       throw new NotFoundException('Dispositivo no vinculado');
     }
-    return adulto;
-  }
+    const pulso = validPulse(bpm);
+    await this.prisma.dispositivo.update({
+      where: { id_dispositivo: deviceId },
+      data: { online_status: true, last_seen: new Date(), ...(pulso !== null && { ultimo_pulso: pulso }) },
+    });
+    const mensaje = alertMessage(tipo, adulto.nombre);
+    const alerta = await this.notifications.createDeviceAlert({ adultId: adulto.id_adulto, tipo, mensaje, pulso });
 
-  private async emitAlert(adultId: number, nombre: string, alertId: number, tipo: string, mensaje: string, pulso?: number) {
-    const userIds = await this.access.caregiverIdsForAdult(adultId);
+    const userIds = await this.access.caregiverIdsForAdult(adulto.id_adulto);
     for (const userId of userIds) {
       this.deviceEventsService.emitNotification({
-        id_notificacion: alertId,
+        id_notificacion: alerta.id_alerta,
         userId,
         tipo,
-        usuario: nombre,
+        usuario: adulto.nombre,
         mensaje,
         fecha_hora: new Date().toISOString(),
         pulso,
@@ -391,8 +372,7 @@ export class DeviceService {
   }
 
   private forgetDeviceRuntime(deviceId: string) {
-    const beat = this.deviceHeartbeats.get(deviceId);
-    if (beat?.timeoutId) clearTimeout(beat.timeoutId);
+    clearTimeout(this.deviceHeartbeats.get(deviceId));
     this.deviceHeartbeats.delete(deviceId);
     this.connectedDevices.delete(deviceId);
   }

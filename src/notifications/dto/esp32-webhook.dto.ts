@@ -1,4 +1,4 @@
-import { IsInt, IsNumber, IsOptional, IsString, IsIn, IsDateString } from 'class-validator';
+import { IsOptional, IsString, IsIn, IsDateString } from 'class-validator';
 
 export class ESP32WebhookDto {
   @IsString()
@@ -11,7 +11,7 @@ export class ESP32WebhookDto {
   // Campos legacy para compatibilidad (no obligatorios)
   @IsOptional()
   @IsString()
-  tipo_alerta?: string; // 'automatica' | 'manual'
+  tipo_alerta?: string; // Se acepta por compatibilidad; manda `tipo`
 
   @IsOptional()
   @IsString()

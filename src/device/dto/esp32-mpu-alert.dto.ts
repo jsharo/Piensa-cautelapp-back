@@ -22,9 +22,8 @@ export class Esp32MpuAlertDto {
   @IsString()
   alert_type!: string; // Tipo de alerta: "DESMAYO_CONFIRMADO"
 
-  @IsNotEmpty()
   @IsNumber()
-  bpm!: number; // Pulso cardíaco al momento de la alerta
+  bpm!: number; // Pulso al momento de la alerta; 0 si aún no hay lectura
 
   @IsNotEmpty()
   @IsString()

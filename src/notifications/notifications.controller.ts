@@ -26,16 +26,11 @@ export class NotificationsController {
   @Get('user/:userId')
   findByUser(
     @Req() req: { user: { id_usuario: number } },
-    @Param('userId') userId: string,
     @Query('desde') desde?: string,
     @Query('hasta') hasta?: string,
     @Query('tipo') tipo?: string,
   ) {
-    const callerId = req.user.id_usuario;
-    if (Number(userId) !== callerId) {
-      return this.notificationsService.findByUser(callerId, { desde, hasta, tipo });
-    }
-    return this.notificationsService.findByUser(callerId, { desde, hasta, tipo });
+    return this.notificationsService.findByUser(req.user.id_usuario, { desde, hasta, tipo });
   }
 
   @UseGuards(JwtAuthGuard)
