@@ -1,6 +1,5 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { TipoAlerta } from '@prisma/client';
-import { CreateDeviceDto } from './dto/create-device.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { VincularDispositivoDto } from './dto/vincular-dispositivo.dto';
 import { UpdateAdultoMayorDto } from './dto/update-adulto-mayor.dto';
@@ -59,16 +58,6 @@ export class DeviceService {
       }
     }
     this.deviceHeartbeats.delete(deviceId);
-  }
-
-  async create(dto: CreateDeviceDto) {
-    const exists = await this.prisma.dispositivo.findUnique({ where: { id_dispositivo: dto.id_dispositivo } });
-    if (exists) throw new ConflictException('Dispositivo con ese ID ya está registrado');
-    return this.prisma.dispositivo.create({ data: { id_dispositivo: dto.id_dispositivo } });
-  }
-
-  async findAll() {
-    return this.prisma.dispositivo.findMany();
   }
 
   async findOne(id: string) {
@@ -241,18 +230,23 @@ export class DeviceService {
       where: { id_dispositivo: dto.deviceId },
       select: { id_adulto: true },
     });
-    if (linked) {
-      const userIds = await this.access.caregiverIdsForAdult(linked.id_adulto);
-      for (const userId of userIds) {
-        this.deviceEventsService.emitDeviceConnection({
-          deviceId: dto.deviceId,
-          userId,
-          ssid: dto.ssid,
-          ip: dto.ip,
-          rssi: dto.rssi || 0,
-          status: 'connected',
-        });
-      }
+    // Una pulsera aún sin vincular avisa solo a quien la está configurando por BLE,
+    // para que la app pueda abrir el perfil del adulto mayor.
+    const setupUserId = Number(dto.userId);
+    const userIds = linked
+      ? await this.access.caregiverIdsForAdult(linked.id_adulto)
+      : Number.isSafeInteger(setupUserId) && setupUserId > 0
+        ? [setupUserId]
+        : [];
+    for (const userId of userIds) {
+      this.deviceEventsService.emitDeviceConnection({
+        deviceId: dto.deviceId,
+        userId,
+        ssid: dto.ssid,
+        ip: dto.ip,
+        rssi: dto.rssi || 0,
+        status: 'connected',
+      });
     }
     return {
       success: true,
@@ -295,10 +289,6 @@ export class DeviceService {
       };
     }
     return { connected: false, message: 'Dispositivo no conectado aún' };
-  }
-
-  clearDeviceConnectionStatus(deviceName: string) {
-    return { success: this.connectedDevices.delete(deviceName) };
   }
 
   getConnectedDevicesDebug() {

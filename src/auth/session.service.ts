@@ -1,4 +1,5 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -11,7 +12,7 @@ type Db = PrismaService | Prisma.TransactionClient;
 export class SessionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async open(userId: number, remember: boolean, deviceKey?: string) {
+  async open(userId: number, remember: boolean, deviceKey?: string, db: Db = this.prisma) {
     const clave = this.deviceKey(deviceKey, userId);
     const expiraEn = new Date(Date.now() + (remember ? 30 : 7) * DAY_MS);
     const data = {
@@ -21,14 +22,15 @@ export class SessionService {
       ultimo_acceso: new Date(),
     };
 
-    return this.prisma.sesion.upsert({
+    return db.sesion.upsert({
       where: {
         id_usuario_clave_dispositivo: {
           id_usuario: userId,
           clave_dispositivo: clave,
         },
       },
-      update: data,
+      // Un id nuevo en cada inicio de sesión impide que un token ya cerrado vuelva a servir.
+      update: { ...data, id: randomUUID() },
       create: {
         id_usuario: userId,
         clave_dispositivo: clave,
@@ -39,12 +41,20 @@ export class SessionService {
   }
 
   async revoke(userId: number, sessionId?: string) {
-    if (!sessionId) {
+    if (sessionId) {
+      await this.prisma.sesion.updateMany({
+        where: { id: sessionId, id_usuario: userId, revocada_en: null },
+        data: { revocada_en: new Date() },
+      });
       return;
     }
-    await this.prisma.sesion.updateMany({
-      where: { id: sessionId, id_usuario: userId, revocada_en: null },
-      data: { revocada_en: new Date() },
+    // Tokens emitidos antes sin sesión asociada: solo se invalidan subiendo token_version.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.usuario.updateMany({
+        where: { id_usuario: userId },
+        data: { token_version: { increment: 1 } },
+      });
+      await this.revokeAll(userId, tx);
     });
   }
 

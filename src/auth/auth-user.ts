@@ -1,7 +1,6 @@
 export interface AuthenticatedUser {
   id_usuario: number;
   email: string;
-  role?: string;
   token_version: number;
   sid?: string;
 }
@@ -10,7 +9,6 @@ export interface JwtPayload {
   id_usuario?: unknown;
   sub?: unknown;
   email?: unknown;
-  role?: unknown;
   tv?: unknown;
   sid?: unknown;
 }
@@ -31,7 +29,6 @@ export function toAuthenticatedUser(payload: JwtPayload): AuthenticatedUser {
   return {
     id_usuario,
     email: payload.email,
-    role: typeof payload.role === 'string' ? payload.role : undefined,
     token_version,
     sid,
   };

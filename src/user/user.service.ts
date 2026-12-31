@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { toPublicUser } from './public-user';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizeEmail } from '../auth/normalize-email';
 import { SessionService } from '../auth/session.service';
@@ -16,26 +16,17 @@ export class UserService {
     private media: CloudinaryService,
   ) {}
 
-  async create(dto: CreateUserDto) {
-    const email = normalizeEmail(dto.email);
-    const exists = await this.prisma.usuario.findFirst({
-      where: { email: { equals: email, mode: 'insensitive' } },
-    });
-    if (exists) throw new ConflictException('Email ya registrado');
-    throw new BadRequestException('Usa el registro de autenticación para crear la cuenta');
-  }
-
   async findAll(callerId: number) {
     const users = await this.prisma.usuario.findMany({
       where: { id_usuario: callerId },
     });
-    return users.map((user) => this.toPublicUser(user));
+    return users.map((user) => toPublicUser(user));
   }
 
   async findOne(id: number) {
     const user = await this.prisma.usuario.findUnique({ where: { id_usuario: id } });
     if (!user) throw new NotFoundException('Usuario no encontrado');
-    return this.toPublicUser(user);
+    return toPublicUser(user);
   }
 
   async update(id: number, dto: UpdateUserDto) {
@@ -43,12 +34,6 @@ export class UserService {
 
     if (dto.nombre !== undefined) {
       data.nombre = dto.nombre.trim();
-    }
-    const incomingPhoto = dto.foto_url ?? dto.imagen;
-    if (incomingPhoto !== undefined) {
-      data.foto_url = incomingPhoto
-        ? await this.media.storeImage(incomingPhoto, `tatara/usuarios/${id}`)
-        : null;
     }
     if (dto.especialidad !== undefined) {
       data.especialidad = dto.especialidad;
@@ -88,15 +73,24 @@ export class UserService {
       data.telefono = telefono;
     }
 
+    const incomingPhoto = dto.foto_url !== undefined ? dto.foto_url : dto.imagen;
+    if (incomingPhoto !== undefined) {
+      const photo = incomingPhoto?.trim();
+      data.foto_url = photo ? await this.media.storeImage(photo, `tatara/usuarios/${id}`) : null;
+    }
+
     try {
-      const user = await this.prisma.usuario.update({
-        where: { id_usuario: id },
-        data,
+      const user = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.usuario.update({
+          where: { id_usuario: id },
+          data,
+        });
+        if (dto.contrasena !== undefined) {
+          await this.sessions.revokeAll(id, tx);
+        }
+        return updated;
       });
-      if (dto.contrasena !== undefined) {
-        await this.sessions.revokeAll(id);
-      }
-      return this.toPublicUser(user);
+      return toPublicUser(user);
     } catch (error) {
       this.rethrowKnown(error);
     }
@@ -136,31 +130,6 @@ export class UserService {
       where: { id_usuario: userId },
       data: { fcm_token: null },
     });
-  }
-
-  private toPublicUser(user: {
-    id_usuario: number;
-    nombre: string;
-    nombre_usuario: string;
-    email: string;
-    telefono: string;
-    especialidad: string | null;
-    foto_url: string | null;
-    created_at: Date;
-    updated_at: Date;
-  }) {
-    return {
-      id_usuario: user.id_usuario,
-      nombre: user.nombre,
-      nombre_usuario: user.nombre_usuario,
-      email: user.email,
-      telefono: user.telefono,
-      especialidad: user.especialidad,
-      foto_url: user.foto_url,
-      imagen: user.foto_url,
-      created_at: user.created_at,
-      updated_at: user.updated_at,
-    };
   }
 
   private rethrowKnown(error: unknown): never {

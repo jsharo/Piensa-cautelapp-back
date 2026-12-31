@@ -1,22 +1,24 @@
-import { PartialType } from '@nestjs/mapped-types';
 import { Transform } from 'class-transformer';
-import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import { normalizeEmail } from '../../auth/normalize-email';
-import { CreateUserDto } from './create-user.dto';
 
-export class UpdateUserDto extends PartialType(CreateUserDto) {
-  @IsOptional()
+const ifPresent = (_: unknown, value: unknown) => value !== undefined;
+
+export class UpdateUserDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @ValidateIf(ifPresent)
   @IsString()
+  @IsNotEmpty()
   @MaxLength(120)
   nombre?: string;
 
   @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
-  @IsOptional()
+  @ValidateIf(ifPresent)
   @IsEmail()
   @MaxLength(254)
   email?: string;
 
-  @IsOptional()
+  @ValidateIf(ifPresent)
   @IsString()
   @MinLength(8)
   @MaxLength(20)
@@ -27,7 +29,7 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
   @MaxLength(80)
   especialidad?: string;
 
-  @IsOptional()
+  @ValidateIf(ifPresent)
   @IsString()
   @MinLength(6)
   @MaxLength(72)
@@ -41,9 +43,9 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
 
   @IsOptional()
   @IsString()
-  foto_url?: string;
+  foto_url?: string | null;
 
   @IsOptional()
   @IsString()
-  imagen?: string;
+  imagen?: string | null;
 }

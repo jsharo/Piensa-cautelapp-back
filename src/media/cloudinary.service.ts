@@ -64,7 +64,8 @@ export class CloudinaryService {
     await mkdir(uploadsDir, { recursive: true });
     const filename = `${randomUUID()}.${extension}`;
     await writeFile(join(uploadsDir, filename), Buffer.from(base64, 'base64'));
-    const publicBase = process.env.PUBLIC_URL || `http://localhost:${process.env.PORT ?? 3000}`;
+    const publicBase =
+      process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT ?? 3000}`;
     return `${publicBase.replace(/\/$/, '')}/uploads/${folder}/${filename}`;
   }
 }

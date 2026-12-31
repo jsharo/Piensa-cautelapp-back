@@ -9,22 +9,11 @@ import { LoginAttemptTracker } from './login-attempt.tracker';
 import { PasswordResetService } from './password-reset.service';
 import { normalizeEmail } from './normalize-email';
 import { SessionService } from './session.service';
+import { toPublicUser } from '../user/public-user';
 
 const SESSION_TTL = '7d';
 const REMEMBER_TTL = '30d';
 const DUMMY_PASSWORD_HASH = '$2b$10$vdAScm0hNN9eKZoMx6MjouDv8DGF3bLssmfNKYjFlph6x1dloGDf2';
-
-type PublicUser = {
-  id_usuario: number;
-  nombre: string;
-  nombre_usuario: string;
-  email: string;
-  telefono: string;
-  especialidad: string | null;
-  foto_url: string | null;
-  created_at: Date;
-  updated_at: Date;
-};
 
 @Injectable()
 export class AuthService {
@@ -61,18 +50,22 @@ export class AuthService {
     const hash = await bcrypt.hash(dto.contrasena, 10);
 
     try {
-      const user = await this.prisma.usuario.create({
-        data: {
-          nombre,
-          nombre_usuario: nombreUsuario,
-          email,
-          telefono,
-          especialidad: dto.especialidad?.trim() || null,
-          contrasena: hash,
-        },
+      const { user, session } = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.usuario.create({
+          data: {
+            nombre,
+            nombre_usuario: nombreUsuario,
+            email,
+            telefono,
+            especialidad: dto.especialidad?.trim() || null,
+            contrasena: hash,
+          },
+        });
+        const opened = await this.sessions.open(created.id_usuario, false, undefined, tx);
+        return { user: created, session: opened };
       });
-      const token = await this.signToken(user.id_usuario, user.email, user.token_version, SESSION_TTL);
-      return { user: this.toPublicUser(user), access_token: token, expires_in: SESSION_TTL };
+      const token = await this.signToken(user.id_usuario, user.email, user.token_version, SESSION_TTL, session.id);
+      return { user: toPublicUser(user), access_token: token, expires_in: SESSION_TTL };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const target = Array.isArray(error.meta?.target) ? error.meta.target.join(',') : String(error.meta?.target ?? '');
@@ -110,7 +103,7 @@ export class AuthService {
         session.id,
       );
       return {
-        user: this.toPublicUser(user),
+        user: toPublicUser(user),
         access_token: token,
         expires_in: expiresIn,
       };
@@ -125,8 +118,9 @@ export class AuthService {
     }
   }
 
-  logout(userId: number, sessionId?: string) {
-    return this.sessions.revoke(userId, sessionId);
+  async logout(userId: number, sessionId?: string) {
+    await this.sessions.revoke(userId, sessionId);
+    return { success: true, message: 'Sesión cerrada' };
   }
 
   async me(userId: number) {
@@ -134,7 +128,7 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('Usuario no encontrado. Token inválido o usuario eliminado.');
     }
-    return this.toPublicUser(user);
+    return toPublicUser(user);
   }
 
   requestPasswordReset(telefono: string) {
@@ -176,29 +170,15 @@ export class AuthService {
     email: string,
     tokenVersion: number,
     expiresIn: string,
-    sessionId?: string,
+    sessionId: string,
   ) {
     const payload = {
       id_usuario: sub,
       email,
       tv: tokenVersion,
-      ...(sessionId ? { sid: sessionId } : {}),
+      sid: sessionId,
     };
     const options: JwtSignOptions = { expiresIn: expiresIn as JwtSignOptions['expiresIn'] };
     return this.jwt.signAsync(payload, options);
-  }
-
-  private toPublicUser(user: PublicUser): PublicUser {
-    return {
-      id_usuario: user.id_usuario,
-      nombre: user.nombre,
-      nombre_usuario: user.nombre_usuario,
-      email: user.email,
-      telefono: user.telefono,
-      especialidad: user.especialidad,
-      foto_url: user.foto_url,
-      created_at: user.created_at,
-      updated_at: user.updated_at,
-    };
   }
 }
