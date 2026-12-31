@@ -4,6 +4,11 @@ import { CreateNotificationDto } from './dto/create-notification.dto';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 
+function searchQuery(q?: string, adultoNombre?: string): string | undefined {
+  const value = typeof q === 'string' && q.trim() ? q : adultoNombre;
+  return typeof value === 'string' ? value : undefined;
+}
+
 @Controller('notifications')
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
@@ -29,8 +34,15 @@ export class NotificationsController {
     @Query('desde') desde?: string,
     @Query('hasta') hasta?: string,
     @Query('tipo') tipo?: string,
+    @Query('q') q?: string,
+    @Query('adultoNombre') adultoNombre?: string,
   ) {
-    return this.notificationsService.findByUser(req.user.id_usuario, { desde, hasta, tipo });
+    return this.notificationsService.findByUser(req.user.id_usuario, {
+      desde,
+      hasta,
+      tipo,
+      q: searchQuery(q, adultoNombre),
+    });
   }
 
   @UseGuards(JwtAuthGuard)
@@ -39,8 +51,15 @@ export class NotificationsController {
     @Req() req: { user: { id_usuario: number } },
     @Query('anio') anio?: string,
     @Query('mes') mes?: string,
+    @Query('q') q?: string,
+    @Query('adultoNombre') adultoNombre?: string,
   ) {
-    return this.notificationsService.calendarDays(req.user.id_usuario, Number(anio), Number(mes));
+    return this.notificationsService.calendarDays(
+      req.user.id_usuario,
+      Number(anio),
+      Number(mes),
+      searchQuery(q, adultoNombre),
+    );
   }
 
   @UseGuards(JwtAuthGuard)

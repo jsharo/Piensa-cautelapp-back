@@ -9,6 +9,7 @@ import { DeviceEventsService } from '../device/device-events.service';
 import { alertMessage, displayAlertMessage } from './alert-message';
 import { validPulse } from './valid-pulse';
 import { guayaquilDayKey, guayaquilMonthRange } from './guayaquil-range';
+import { nameMatcher } from '../device/name-search';
 
 const alertInclude = {
   adulto: { include: { dispositivo: true } },
@@ -47,8 +48,8 @@ export class NotificationsService {
     return this.toLegacy(notification);
   }
 
-  async findByUser(userId: number, filters?: { desde?: string; hasta?: string; tipo?: string }) {
-    const adultIds = await this.access.visibleAdultIds(userId);
+  async findByUser(userId: number, filters?: { desde?: string; hasta?: string; tipo?: string; q?: string }) {
+    const adultIds = await this.visibleAdultIdsMatching(userId, filters?.q);
     if (adultIds.length === 0) {
       return [];
     }
@@ -74,11 +75,11 @@ export class NotificationsService {
     return rows.map((row) => this.toLegacy(row));
   }
 
-  async calendarDays(userId: number, year: number, month: number) {
+  async calendarDays(userId: number, year: number, month: number, query?: string) {
     if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
       throw new BadRequestException('Indica un año y un mes válidos');
     }
-    const adultIds = await this.access.visibleAdultIds(userId);
+    const adultIds = await this.visibleAdultIdsMatching(userId, query);
     if (adultIds.length === 0) {
       return { zona: 'America/Guayaquil', dias: [] as string[] };
     }
@@ -205,6 +206,24 @@ export class NotificationsService {
     });
     await this.notifyCaregivers(params.adultId, notification);
     return notification;
+  }
+
+  /** Acota la búsqueda al adulto visible; el nombre se compara sin mayúsculas ni acentos. */
+  private async visibleAdultIdsMatching(userId: number, query?: string): Promise<number[]> {
+    const adultIds = await this.access.visibleAdultIds(userId);
+    const text = typeof query === 'string' ? query.trim() : '';
+    if (!text || adultIds.length === 0) {
+      return adultIds;
+    }
+    if (text.length > 120) {
+      throw new BadRequestException('La búsqueda no puede superar 120 caracteres');
+    }
+    const adults = await this.prisma.adultoMayor.findMany({
+      where: { id_adulto: { in: adultIds } },
+      select: { id_adulto: true, nombre: true },
+    });
+    const matches = nameMatcher(text);
+    return adults.filter((adult) => matches(adult.nombre)).map((adult) => adult.id_adulto);
   }
 
   private async publishAlert(

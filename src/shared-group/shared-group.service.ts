@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { CareAccessService } from '../access/care-access.service';
+import { nameMatcher } from '../device/name-search';
 
 const publicUserSelect = {
   select: {
@@ -91,13 +92,20 @@ export class SharedGroupService {
     return this.groupWithMembers(group.id_grupo, userId);
   }
 
-  async getGroupByUser(userId: number) {
+  async getGroupByUser(userId: number, query?: string) {
+    const text = typeof query === 'string' ? query.trim() : '';
+    if (text.length > 120) {
+      throw new BadRequestException('La búsqueda no puede superar 120 caracteres');
+    }
     const groups = await this.prisma.grupo.findMany({
       where: { miembros: { some: { id_usuario: userId } } },
       include: groupInclude,
       orderBy: { created_at: 'desc' },
     });
-    return groups.map((group) => this.toLegacyGroup(group, userId));
+    const matches = nameMatcher(text);
+    return groups
+      .filter((group) => matches(group.nombre))
+      .map((group) => this.toLegacyGroup(group, userId));
   }
 
   async getGroupDetail(groupId: number, userId: number) {

@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { SharedGroupService } from './shared-group.service';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 import {
@@ -43,8 +43,8 @@ export class SharedGroupController {
   }
 
   @Get('my/:userId')
-  async getMyGroups(@Req() req: AuthRequest, @Param('userId') userId: string) {
-    return this.sharedGroupService.getGroupByUser(requireSelf(req, userId));
+  async getMyGroups(@Req() req: AuthRequest, @Param('userId') userId: string, @Query('q') q?: string) {
+    return this.sharedGroupService.getGroupByUser(requireSelf(req, userId), q);
   }
 
   @Get('code/:code')
