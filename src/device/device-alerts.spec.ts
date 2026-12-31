@@ -23,7 +23,10 @@ describe('Alertas de la pulsera', () => {
       alerta: { create: jest.fn(({ data }) => Promise.resolve({ id_alerta: 1, ...data, adulto })) },
       usuario: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const access: any = { caregiverIdsForAdult: jest.fn().mockResolvedValue([3]) };
+    const access: any = {
+      caregiverIdsForAdult: jest.fn().mockResolvedValue([3]),
+      alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 3, userIds: [3] }),
+    };
     const bus = new DeviceEventsService();
     events = [];
     bus.notification$.subscribe((event) => events.push(event));

@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
+import { FinalizeAlertDto } from './dto/finalize-alert.dto';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 
 function searchQuery(q?: string, adultoNombre?: string): string | undefined {
@@ -79,8 +80,8 @@ export class NotificationsController {
   finalize(
     @Req() req: { user: { id_usuario: number } },
     @Param('id') id: string,
-    @Body() body: { estado_paciente?: string },
+    @Body() dto: FinalizeAlertDto,
   ) {
-    return this.notificationsService.finalize(req.user.id_usuario, +id, body?.estado_paciente);
+    return this.notificationsService.finalize(req.user.id_usuario, +id, dto.estado_paciente);
   }
 }

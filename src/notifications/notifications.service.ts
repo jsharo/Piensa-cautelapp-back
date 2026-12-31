@@ -13,7 +13,7 @@ import { nameMatcher } from '../device/name-search';
 
 const alertInclude = {
   adulto: { include: { dispositivo: true } },
-  atiende: { select: { id_usuario: true, nombre: true, especialidad: true } },
+  atiende: { select: { id_usuario: true, nombre: true, nombre_usuario: true, especialidad: true } },
 } as const;
 
 @Injectable()
@@ -55,7 +55,6 @@ export class NotificationsService {
     }
 
     const tipo = filters?.tipo === 'EMERGENCIA' || filters?.tipo === 'AYUDA' ? filters.tipo : undefined;
-    // AYUDA se lista aunque haya quedado en Esperando, Atendiendo o Finalizado.
     const rows = await this.prisma.alerta.findMany({
       where: {
         id_adulto: { in: adultIds },
@@ -114,9 +113,6 @@ export class NotificationsService {
       throw new NotFoundException('Alerta no encontrada');
     }
     await this.access.assertCanViewAdult(userId, current.id_adulto);
-    if (current.tipo === TipoAlerta.AYUDA) {
-      throw new BadRequestException('Las alertas de ayuda no usan el flujo de atención');
-    }
 
     const updated = await this.prisma.alerta.updateMany({
       where: { id_alerta: id, estado: EstadoAlerta.ESPERANDO },
@@ -127,21 +123,39 @@ export class NotificationsService {
       },
     });
     if (updated.count === 0) {
-      throw new BadRequestException('Un cuidador ya está yendo a atender esta emergencia');
+      throw new BadRequestException(
+        current.tipo === TipoAlerta.AYUDA
+          ? 'Esta alerta de ayuda ya está siendo atendida'
+          : 'Un cuidador ya está yendo a atender esta emergencia',
+      );
     }
     const notification = await this.findOneForUser(userId, id);
-    await this.publishStatus(current.id_adulto, id, 'ATENDIENDO');
+    const attender = notification.atendido_por;
+    const who = this.attenderLabel(attender);
+    const mensaje =
+      current.tipo === TipoAlerta.AYUDA
+        ? `${who} está atendiendo la solicitud de ayuda.`
+        : `${who} ya está yendo a atender esta emergencia.`;
+    await this.publishStatus(current.id_adulto, id, {
+      estado: 'ATENDIENDO',
+      mensaje,
+      attender,
+    });
     return notification;
   }
 
   async finalize(userId: number, id: number, estadoPaciente?: string) {
+    const informe = estadoPaciente?.trim() || '';
+    if (!informe) {
+      throw new BadRequestException('El informe del estado del paciente es obligatorio');
+    }
     const current = await this.prisma.alerta.findUnique({ where: { id_alerta: id } });
     if (!current) {
       throw new NotFoundException('Alerta no encontrada');
     }
     await this.access.assertCanViewAdult(userId, current.id_adulto);
     if (current.tipo === TipoAlerta.AYUDA) {
-      throw new BadRequestException('Las alertas de ayuda no usan el flujo de atención');
+      throw new BadRequestException('Las alertas de ayuda no usan el cierre con informe');
     }
     if (current.id_usuario_atiende !== userId) {
       throw new ForbiddenException('Solo quien atiende puede finalizar la alerta');
@@ -157,14 +171,19 @@ export class NotificationsService {
         estado: EstadoAlerta.FINALIZADO,
         finalizada_en: new Date(),
         id_usuario_finaliza: userId,
-        estado_paciente: estadoPaciente?.trim() || null,
+        estado_paciente: informe,
       },
     });
     if (updated.count === 0) {
       throw new BadRequestException('La alerta no se puede finalizar');
     }
     const notification = await this.findOneForUser(userId, id);
-    await this.publishStatus(current.id_adulto, id, 'FINALIZADO');
+    await this.publishStatus(current.id_adulto, id, {
+      estado: 'FINALIZADO',
+      mensaje: `La emergencia fue finalizada. Informe: ${informe}`,
+      estadoPaciente: informe,
+      attender: notification.atendido_por,
+    });
     return notification;
   }
 
@@ -211,7 +230,7 @@ export class NotificationsService {
       },
       include: alertInclude,
     });
-    await this.notifyCaregivers(params.adultId, notification);
+    await this.publishAlert(notification);
     return notification;
   }
 
@@ -234,35 +253,66 @@ export class NotificationsService {
   }
 
   private async publishAlert(
-    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; mensaje: string | null; adulto?: { nombre: string } | null },
+    notification: {
+      id_alerta: number;
+      tipo: TipoAlerta;
+      id_adulto: number;
+      mensaje: string | null;
+      pulso?: number | null;
+      adulto?: { nombre: string } | null;
+    },
   ) {
-    await this.notifyCaregivers(notification.id_adulto, notification);
-    const userIds = await this.access.caregiverIdsForAdult(notification.id_adulto);
+    const audience = await this.access.alertAudienceForAdult(notification.id_adulto);
+    await this.notifyCaregivers(notification.id_adulto, notification, audience);
     const adultName = notification.adulto?.nombre || 'Adulto mayor';
-    for (const userId of userIds) {
+    const fecha = new Date().toISOString();
+    for (const userId of audience.userIds) {
+      const pantallaCompleta = notification.tipo === TipoAlerta.EMERGENCIA && userId === audience.ownerId;
       this.events.emitNotification({
         id_notificacion: notification.id_alerta,
         userId,
         tipo: notification.tipo,
         usuario: adultName,
         mensaje: displayAlertMessage(notification.tipo, adultName, notification.mensaje),
-        fecha_hora: new Date().toISOString(),
+        fecha_hora: fecha,
+        pulso: notification.pulso ?? null,
+        pantalla_completa: pantallaCompleta,
+        id_usuario_dueno: audience.ownerId,
       });
     }
   }
 
-  private async publishStatus(adultId: number, alertId: number, estado: string) {
-    const userIds = await this.access.caregiverIdsForAdult(adultId);
-    for (const userId of userIds) {
+  private async publishStatus(
+    adultId: number,
+    alertId: number,
+    update: {
+      estado: string;
+      mensaje: string;
+      estadoPaciente?: string | null;
+      attender?: { nombre: string; usuario?: string | null } | null;
+    },
+  ) {
+    const audience = await this.access.alertAudienceForAdult(adultId);
+    const fecha = new Date().toISOString();
+    const attenderName = update.attender?.nombre || '';
+    const attenderUser = update.attender?.usuario || '';
+    for (const userId of audience.userIds) {
       this.events.emitNotification({
         id_notificacion: alertId,
         userId,
         tipo: 'ALERT_UPDATED',
-        usuario: '',
-        mensaje: estado,
-        fecha_hora: new Date().toISOString(),
+        usuario: attenderName,
+        mensaje: update.mensaje,
+        fecha_hora: fecha,
+        estado: update.estado,
+        estado_paciente: update.estadoPaciente ?? null,
+        atendido_por_nombre: attenderName,
+        atendido_por_usuario: attenderUser,
+        id_usuario_dueno: audience.ownerId,
+        pantalla_completa: false,
       });
     }
+    await this.notifyStatus(audience.userIds, alertId, adultId, update);
   }
 
   async notifyDevicePresence(adultId: number, adultName: string, deviceId: string, online: boolean) {
@@ -303,19 +353,73 @@ export class NotificationsService {
     }
   }
 
-  private async notifyCaregivers(adultoId: number, notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null }) {
+  private async notifyCaregivers(
+    adultoId: number,
+    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null },
+    audience: { ownerId: number | null; userIds: number[] },
+  ) {
     try {
-      const userIds = await this.access.caregiverIdsForAdult(adultoId);
       const users = await this.prisma.usuario.findMany({
-        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
+        where: { id_usuario: { in: audience.userIds }, fcm_token: { not: null } },
       });
-      await this.sendFCMToUsers(users, notification);
+      const ownerUsers = users.filter((user) => user.id_usuario === audience.ownerId);
+      const memberUsers = users.filter((user) => user.id_usuario !== audience.ownerId);
+      if (notification.tipo === TipoAlerta.EMERGENCIA) {
+        await this.sendFCMToUsers(ownerUsers, notification, true, audience.ownerId);
+        await this.sendFCMToUsers(memberUsers, notification, false, audience.ownerId);
+        return;
+      }
+      await this.sendFCMToUsers(users, notification, false, audience.ownerId);
     } catch (error) {
       this.logger.error('Error notificando a cuidadores', error);
     }
   }
 
-  private async sendFCMToUsers(users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>, notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null }) {
+  private async notifyStatus(
+    userIds: number[],
+    alertId: number,
+    adultId: number,
+    update: { estado: string; mensaje: string; estadoPaciente?: string | null; attender?: { nombre: string; usuario?: string | null } | null },
+  ) {
+    try {
+      const users = await this.prisma.usuario.findMany({
+        where: { id_usuario: { in: userIds }, fcm_token: { not: null } },
+        select: { id_usuario: true, fcm_token: true },
+      });
+      const tokensToSend = users
+        .filter((user) => user.fcm_token)
+        .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario }));
+      if (tokensToSend.length === 0) {
+        return;
+      }
+      const title = update.estado === 'FINALIZADO' ? 'Emergencia finalizada' : 'Alerta en atención';
+      const response = await this.firebaseService.sendMulticastNotification(
+        tokensToSend.map((item) => item.token),
+        title,
+        update.mensaje,
+        {
+          tipo: 'alert_updated',
+          notificationId: String(alertId),
+          adultoId: String(adultId),
+          estado: update.estado,
+          estado_paciente: update.estadoPaciente || '',
+          atendido_por_nombre: update.attender?.nombre || '',
+          atendido_por_usuario: update.attender?.usuario || '',
+          timestamp: new Date().toISOString(),
+        },
+      );
+      this.clearInvalidTokens(response, tokensToSend);
+    } catch (error) {
+      this.logger.error('Error notificando el cambio de la alerta', error);
+    }
+  }
+
+  private async sendFCMToUsers(
+    users: Array<{ id_usuario: number; nombre: string; fcm_token: string | null }>,
+    notification: { id_alerta: number; tipo: TipoAlerta; id_adulto: number; adulto?: { nombre: string } | null },
+    pantallaCompleta: boolean,
+    ownerId: number | null,
+  ) {
     const tokensToSend = users
       .filter((user) => user.fcm_token)
       .map((user) => ({ token: user.fcm_token as string, userId: user.id_usuario }));
@@ -338,22 +442,39 @@ export class NotificationsService {
         adultoId: String(notification.id_adulto),
         timestamp: new Date().toISOString(),
         adultoNombre,
+        pantalla_completa: pantallaCompleta ? 'true' : 'false',
+        id_usuario_dueno: ownerId != null ? String(ownerId) : '',
+        destinatario_pantalla_completa: pantallaCompleta && ownerId != null ? String(ownerId) : '',
       },
     );
+    this.clearInvalidTokens(response, tokensToSend);
+  }
 
-    if (response?.failureCount) {
-      response.responses.forEach((resp, idx) => {
-        if (!resp.success && resp.error) {
-          const errorCode = (resp.error as { code?: string }).code;
-          if (errorCode === 'messaging/invalid-registration-token' || errorCode === 'messaging/registration-token-not-registered') {
-            this.prisma.usuario.update({
-              where: { id_usuario: tokensToSend[idx].userId },
-              data: { fcm_token: null },
-            }).catch((err) => this.logger.error('Error limpiando token inválido', err));
-          }
-        }
-      });
+  private clearInvalidTokens(
+    response: { failureCount?: number; responses: Array<{ success: boolean; error?: unknown }> } | null | undefined,
+    tokensToSend: Array<{ token: string; userId: number }>,
+  ) {
+    if (!response?.failureCount) {
+      return;
     }
+    response.responses.forEach((resp, idx) => {
+      if (!resp.success && resp.error) {
+        const errorCode = (resp.error as { code?: string }).code;
+        if (errorCode === 'messaging/invalid-registration-token' || errorCode === 'messaging/registration-token-not-registered') {
+          this.prisma.usuario.update({
+            where: { id_usuario: tokensToSend[idx].userId },
+            data: { fcm_token: null },
+          }).catch((err) => this.logger.error('Error limpiando token inválido', err));
+        }
+      }
+    });
+  }
+
+  private attenderLabel(attender?: { nombre: string; usuario?: string | null } | null): string {
+    if (!attender?.nombre) {
+      return 'Un cuidador';
+    }
+    return attender.usuario ? `${attender.nombre} (@${attender.usuario})` : attender.nombre;
   }
 
   private toLegacy(row: {
@@ -368,7 +489,7 @@ export class NotificationsService {
     atendiendo_en: Date | null;
     finalizada_en: Date | null;
     estado_paciente: string | null;
-    atiende: { id_usuario: number; nombre: string; especialidad: string | null } | null;
+    atiende: { id_usuario: number; nombre: string; nombre_usuario: string; especialidad: string | null } | null;
     adulto: {
       id_adulto: number;
       nombre: string;
@@ -393,7 +514,14 @@ export class NotificationsService {
       atendiendo_en: row.atendiendo_en,
       finalizada_en: row.finalizada_en,
       estado_paciente: row.estado_paciente,
-      atendido_por: row.atiende ?? null,
+      atendido_por: row.atiende
+        ? {
+            id_usuario: row.atiende.id_usuario,
+            nombre: row.atiende.nombre,
+            usuario: row.atiende.nombre_usuario,
+            especialidad: row.atiende.especialidad,
+          }
+        : null,
       adulto: row.adulto
         ? {
             id_adulto: row.adulto.id_adulto,

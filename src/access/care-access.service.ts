@@ -62,6 +62,11 @@ export class CareAccessService {
   }
 
   async caregiverIdsForAdult(adultId: number): Promise<number[]> {
+    return (await this.alertAudienceForAdult(adultId)).userIds;
+  }
+
+  /** Dueño y miembros de los grupos donde está compartido el adulto. */
+  async alertAudienceForAdult(adultId: number): Promise<{ ownerId: number | null; userIds: number[] }> {
     const adult = await this.prisma.adultoMayor.findUnique({
       where: { id_adulto: adultId },
       select: {
@@ -78,7 +83,7 @@ export class CareAccessService {
       },
     });
     if (!adult) {
-      return [];
+      return { ownerId: null, userIds: [] };
     }
     const ids = new Set<number>([adult.id_usuario_propietario]);
     for (const shared of adult.compartidos) {
@@ -86,6 +91,6 @@ export class CareAccessService {
         ids.add(member.id_usuario);
       }
     }
-    return [...ids];
+    return { ownerId: adult.id_usuario_propietario, userIds: [...ids] };
   }
 }

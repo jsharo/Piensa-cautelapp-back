@@ -18,6 +18,12 @@ export interface NotificationEvent {
   mensaje?: string;
   fecha_hora: string;
   pulso?: number | null;
+  estado?: string;
+  estado_paciente?: string | null;
+  pantalla_completa?: boolean;
+  id_usuario_dueno?: number | null;
+  atendido_por_nombre?: string;
+  atendido_por_usuario?: string;
 }
 
 @Injectable()

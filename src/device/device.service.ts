@@ -422,20 +422,7 @@ export class DeviceService implements OnModuleInit, OnModuleDestroy {
       await this.announcePresence(deviceId, adulto.id_adulto, adulto.nombre, true);
     }
     const mensaje = alertMessage(tipo, adulto.nombre);
-    const alerta = await this.notifications.createDeviceAlert({ adultId: adulto.id_adulto, tipo, mensaje, pulso });
-
-    const userIds = await this.access.caregiverIdsForAdult(adulto.id_adulto);
-    for (const userId of userIds) {
-      this.deviceEventsService.emitNotification({
-        id_notificacion: alerta.id_alerta,
-        userId,
-        tipo,
-        usuario: adulto.nombre,
-        mensaje,
-        fecha_hora: new Date().toISOString(),
-        pulso,
-      });
-    }
+    await this.notifications.createDeviceAlert({ adultId: adulto.id_adulto, tipo, mensaje, pulso });
   }
 
   private forgetDeviceRuntime(deviceId: string) {
