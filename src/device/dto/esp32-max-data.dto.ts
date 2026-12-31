@@ -18,26 +18,19 @@ export class Esp32MaxDataDto {
   sensor_type!: string; // Siempre "MAX30102"
 
   // ===== Datos del sensor MAX30102 =====
-  @IsNotEmpty()
   @IsNumber()
   max_ir_value!: number; // Valor IR del sensor
 
-  @IsNotEmpty()
   @IsNumber()
-  max_bpm!: number; // Pulsaciones por minuto actuales
+  max_bpm!: number; // Pulsaciones por minuto actuales; 0 si aún no hay lectura
 
-  @IsNotEmpty()
   @IsNumber()
-  max_avg_bpm!: number; // Promedio de BPM
+  max_avg_bpm!: number; // Promedio de BPM; 0 si aún no hay lectura
 
-  @IsNotEmpty()
   @IsBoolean()
   max_connected!: boolean; // ¿El sensor está conectado?
 
-  // NO se requieren battery, wifi_rssi, timestamp, is_alert
-  // Estos datos se eliminaron para transmisión en tiempo real sin almacenamiento
-
   @IsOptional()
   @IsBoolean()
-  is_alert?: boolean; // Siempre false para MAX (no son alertas)
+  is_alert?: boolean; // Se acepta por compatibilidad con firmware anterior
 }

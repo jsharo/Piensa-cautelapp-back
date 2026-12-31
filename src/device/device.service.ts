@@ -309,13 +309,13 @@ export class DeviceService {
       return { success: false, message: 'Dispositivo no vinculado', deviceId: dto.deviceId };
     }
 
+    const bpm = validPulse(dto.max_bpm);
+    const avgBpm = validPulse(dto.max_avg_bpm);
+    const pulso = avgBpm ?? bpm;
+    // Sin lectura válida la pulsera igual queda en línea y conserva su último pulso.
     await this.prisma.dispositivo.update({
       where: { id_dispositivo: dto.deviceId },
-      data: {
-        online_status: true,
-        last_seen: new Date(),
-        ultimo_pulso: dto.max_avg_bpm || dto.max_bpm,
-      },
+      data: { online_status: true, last_seen: new Date(), ...(pulso !== null && { ultimo_pulso: pulso }) },
     });
 
     const userIds = await this.access.caregiverIdsForAdult(dispositivo.adulto.id_adulto);
@@ -326,11 +326,11 @@ export class DeviceService {
         tipo: 'BPM_UPDATE',
         usuario: dispositivo.adulto.nombre,
         fecha_hora: new Date().toISOString(),
-        pulso: dto.max_avg_bpm,
+        pulso,
       });
     }
 
-    return { success: true, deviceId: dto.deviceId, bpm: dto.max_bpm, avgBpm: dto.max_avg_bpm };
+    return { success: true, deviceId: dto.deviceId, bpm, avgBpm };
   }
 
   async handleEsp32MpuAlert(dto: Esp32MpuAlertDto) {
