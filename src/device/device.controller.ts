@@ -48,14 +48,6 @@ export class DeviceController {
     return this.deviceService.handleEsp32Connection(dto);
   }
 
-  @Get('esp32/status')
-  checkDeviceStatus(@Query('device') deviceName: string) {
-    if (!deviceName) {
-      return { error: 'Parámetro "device" requerido' };
-    }
-    return this.deviceService.checkDeviceConnectionStatus(deviceName);
-  }
-
   @UseGuards(JwtAuthGuard)
   @Get('check-exists/:macAddress')
   async checkDeviceExists(@Req() req: any, @Param('macAddress') macAddress: string) {
@@ -95,12 +87,6 @@ export class DeviceController {
       filter((event) => event.userId === userId),
       map((event) => ({ data: event } as MessageEvent)),
     );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Get('debug/connected-devices')
-  getConnectedDevices() {
-    return this.deviceService.getConnectedDevicesDebug();
   }
 
   @UseGuards(JwtAuthGuard)

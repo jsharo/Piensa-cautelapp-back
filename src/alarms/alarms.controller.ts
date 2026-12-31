@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Get, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, UseGuards } from '@nestjs/common';
 import { AlarmsService } from './alarms.service';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 
@@ -20,10 +20,5 @@ export class AlarmsController {
     @Post('dismiss')
     async dismiss(@Body() data: { alarmId: string; deviceId: string }) {
         return this.alarmsService.dismissAlarm(data);
-    }
-
-    @Get('logs')
-    async getLogs() {
-        return this.alarmsService.getAlarmLogs();
     }
 }

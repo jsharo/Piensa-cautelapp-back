@@ -20,7 +20,6 @@ const MAX_DB_INT = 2147483647;
 
 @Injectable()
 export class DeviceService {
-  private connectedDevices = new Map<string, { deviceId: string; ssid: string; ip: string; rssi?: number; userId?: string }>();
   private deviceHeartbeats = new Map<string, NodeJS.Timeout>();
   private readonly DISCONNECT_TIMEOUT_MS = 10000;
 
@@ -227,13 +226,6 @@ export class DeviceService {
         data: { online_status: true, last_seen: new Date(), ultimo_ssid: dto.ssid },
       });
     }
-    this.connectedDevices.set(dto.deviceId, {
-      deviceId: dto.deviceId,
-      ssid: dto.ssid,
-      ip: dto.ip,
-      rssi: dto.rssi,
-      userId: dto.userId,
-    });
     const linked = await this.prisma.adultoMayor.findUnique({
       where: { id_dispositivo: dto.deviceId },
       select: { id_adulto: true },
@@ -278,32 +270,6 @@ export class DeviceService {
       vinculado,
       dispositivoId: dispositivo.id_dispositivo,
       adultosMayores: dispositivo.adulto ? [{ id_adulto: dispositivo.adulto.id_adulto, nombre: dispositivo.adulto.nombre }] : [],
-    };
-  }
-
-  async checkDeviceConnectionStatus(deviceName: string) {
-    const memory = this.connectedDevices.get(deviceName);
-    if (memory) {
-      return { connected: true, ...memory, source: 'memory' };
-    }
-    const dispositivo = await this.prisma.dispositivo.findUnique({ where: { id_dispositivo: deviceName } });
-    if (dispositivo) {
-      return {
-        connected: dispositivo.online_status,
-        deviceId: dispositivo.id_dispositivo,
-        online_status: dispositivo.online_status,
-        last_seen: dispositivo.last_seen,
-        source: 'database',
-      };
-    }
-    return { connected: false, message: 'Dispositivo no conectado aún' };
-  }
-
-  getConnectedDevicesDebug() {
-    return {
-      success: true,
-      count: this.connectedDevices.size,
-      devices: Array.from(this.connectedDevices.values()),
     };
   }
 
@@ -382,6 +348,5 @@ export class DeviceService {
   private forgetDeviceRuntime(deviceId: string) {
     clearTimeout(this.deviceHeartbeats.get(deviceId));
     this.deviceHeartbeats.delete(deviceId);
-    this.connectedDevices.delete(deviceId);
   }
 }
