@@ -65,6 +65,7 @@ describe('FCM de emergencia y ayuda', () => {
       bpm: '80',
       estado: 'ESPERANDO',
       fullscreen: 'true',
+      pantalla_completa: 'true',
     });
     expect(sendMulticastNotification.mock.calls[0][4]).toEqual({ dataOnly: true, ttlMs: 60_000 });
     expect(sendMulticastNotification.mock.calls[1][0]).toEqual(['member-token']);
