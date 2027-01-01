@@ -61,7 +61,7 @@ describe('Búsqueda de notificaciones y grupos por nombre', () => {
     const access = {
       visibleAdultIds: jest.fn().mockResolvedValue([1, 2]),
     };
-    const service = new NotificationsService(prisma, {} as any, access as unknown as CareAccessService, {} as any);
+    const service = new NotificationsService(prisma, {} as any, access as unknown as CareAccessService, {} as any, {} as any);
 
     const moduleRef = await Test.createTestingModule({
       controllers: [NotificationsController],

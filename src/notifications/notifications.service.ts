@@ -5,6 +5,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ESP32WebhookDto } from './dto/esp32-webhook.dto';
 import { FirebaseService } from '../firebase/firebase.service';
 import { CareAccessService } from '../access/care-access.service';
+import { AlertPreferenceService } from '../alert-preference/alert-preference.service';
+import { AlertMode, defaultAlertMode } from '../alert-preference/alert-mode';
 import { DeviceEventsService } from '../device/device-events.service';
 import { alertMessage, displayAlertMessage } from './alert-message';
 import { validPulse } from './valid-pulse';
@@ -35,6 +37,7 @@ export class NotificationsService {
     private firebaseService: FirebaseService,
     private access: CareAccessService,
     private events: DeviceEventsService,
+    private alertPreferences: AlertPreferenceService,
   ) {}
 
   async create(userId: number, createNotificationDto: CreateNotificationDto) {
@@ -264,11 +267,16 @@ export class NotificationsService {
 
   private async publishAlert(notification: AlertNotice & { mensaje: string | null }) {
     const audience = await this.access.alertAudienceForAdult(notification.id_adulto);
-    await this.notifyCaregivers(notification.id_adulto, notification, audience);
+    const modes = notification.tipo === TipoAlerta.EMERGENCIA
+      ? await this.alertModesForAudience(notification, audience)
+      : null;
+    await this.notifyCaregivers(notification.id_adulto, notification, audience, modes);
     const adultName = notification.adulto?.nombre || 'Adulto mayor';
     const fecha = new Date().toISOString();
     for (const userId of audience.userIds) {
-      const pantallaCompleta = notification.tipo === TipoAlerta.EMERGENCIA && userId === audience.ownerId;
+      const pantallaCompleta =
+        notification.tipo === TipoAlerta.EMERGENCIA
+        && this.modeForUser(modes, userId, audience.ownerId) === 'fullscreen';
       this.events.emitNotification({
         id_notificacion: notification.id_alerta,
         userId,
@@ -360,20 +368,42 @@ export class NotificationsService {
     adultoId: number,
     notification: AlertNotice,
     audience: { ownerId: number | null; userIds: number[] },
+    modes?: Map<number, AlertMode> | null,
   ) {
     try {
       const tokensToSend = await this.currentFcmTokens(audience.userIds);
-      const ownerTokens = tokensToSend.filter((item) => item.userId === audience.ownerId);
-      const memberTokens = tokensToSend.filter((item) => item.userId !== audience.ownerId);
       if (notification.tipo === TipoAlerta.EMERGENCIA) {
-        await this.sendOwnerEmergencyFcm(ownerTokens, notification);
-        await this.sendFCMToUsers(memberTokens, notification, false, audience.ownerId);
+        const effective = modes ?? await this.alertModesForAudience(notification, audience);
+        const fullscreenTokens = tokensToSend.filter(
+          (item) => this.modeForUser(effective, item.userId, audience.ownerId) === 'fullscreen',
+        );
+        const notificationTokens = tokensToSend.filter(
+          (item) => this.modeForUser(effective, item.userId, audience.ownerId) === 'notification',
+        );
+        await this.sendFullscreenEmergencyFcm(fullscreenTokens, notification);
+        await this.sendFCMToUsers(notificationTokens, notification, false, audience.ownerId);
         return;
       }
       await this.sendFCMToUsers(tokensToSend, notification, false, audience.ownerId);
     } catch (error) {
       this.logger.error('Error notificando a cuidadores', error);
     }
+  }
+
+  private async alertModesForAudience(
+    notification: AlertNotice,
+    audience: { ownerId: number | null; userIds: number[] },
+  ): Promise<Map<number, AlertMode>> {
+    const deviceId = notification.adulto?.dispositivo?.id_dispositivo || '';
+    return this.alertPreferences.modesForUsers(deviceId, audience.userIds, audience.ownerId);
+  }
+
+  private modeForUser(
+    modes: Map<number, AlertMode> | null | undefined,
+    userId: number,
+    ownerId: number | null,
+  ): AlertMode {
+    return modes?.get(userId) ?? defaultAlertMode(userId, ownerId);
   }
 
   private async notifyStatus(
@@ -409,7 +439,7 @@ export class NotificationsService {
     }
   }
 
-  private async sendOwnerEmergencyFcm(
+  private async sendFullscreenEmergencyFcm(
     tokensToSend: Array<{ token: string; userId: number }>,
     notification: AlertNotice,
   ) {

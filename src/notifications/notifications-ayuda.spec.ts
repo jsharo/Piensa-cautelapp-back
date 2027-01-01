@@ -5,6 +5,19 @@ import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
 import { DeviceEventsService, NotificationEvent } from '../device/device-events.service';
 import { JwtAuthGuard } from '../auth/jwt.guard';
+import { AlertMode, defaultAlertMode } from '../alert-preference/alert-mode';
+
+function defaultPreferences() {
+  return {
+    modesForUsers: jest.fn(async (_deviceId: string, userIds: number[], ownerId: number | null) => {
+      const modes = new Map<number, AlertMode>();
+      for (const userId of userIds) {
+        modes.set(userId, defaultAlertMode(userId, ownerId));
+      }
+      return modes;
+    }),
+  };
+}
 
 describe('Alertas de ayuda y emergencia', () => {
   const adult = {
@@ -53,6 +66,7 @@ describe('Alertas de ayuda y emergencia', () => {
       {} as any,
       { visibleAdultIds } as any,
       {} as any,
+      defaultPreferences() as any,
     );
 
     const rows = await service.findByUser(8, { tipo: 'AYUDA' });
@@ -83,6 +97,7 @@ describe('Alertas de ayuda y emergencia', () => {
         alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8] }),
       } as any,
       bus,
+      defaultPreferences() as any,
     );
 
     const result = await service.attend(3, 4);
@@ -113,6 +128,7 @@ describe('Alertas de ayuda y emergencia', () => {
       {} as any,
       { assertCanViewAdult: jest.fn().mockResolvedValue(undefined) } as any,
       {} as any,
+      defaultPreferences() as any,
     );
 
     await expect(service.finalize(3, 4, 'Estable')).rejects.toBeInstanceOf(BadRequestException);
@@ -131,6 +147,7 @@ describe('Alertas de ayuda y emergencia', () => {
       {} as any,
       { assertCanViewAdult: jest.fn().mockResolvedValue(undefined) } as any,
       {} as any,
+      defaultPreferences() as any,
     );
 
     await expect(service.attend(3, 5)).rejects.toThrow('Un cuidador ya está yendo a atender esta emergencia');
@@ -151,12 +168,46 @@ describe('Alertas de ayuda y emergencia', () => {
       {} as any,
       { alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8] }) } as any,
       bus,
+      defaultPreferences() as any,
     );
 
     await service.createDeviceAlert({ adultId: 1, tipo: 'EMERGENCIA' as any, mensaje: 'Ana se ha caído.', pulso: 80 });
     expect(events).toEqual([
       expect.objectContaining({ userId: 1, tipo: 'EMERGENCIA', pantalla_completa: true, id_usuario_dueno: 1 }),
       expect.objectContaining({ userId: 8, tipo: 'EMERGENCIA', pantalla_completa: false, id_usuario_dueno: 1 }),
+    ]);
+  });
+
+  it('marca pantalla completa según la preferencia personal en un dispositivo compartido', async () => {
+    const events: NotificationEvent[] = [];
+    const bus = new DeviceEventsService();
+    bus.notification$.subscribe((event) => events.push(event));
+    const prisma: any = {
+      alerta: {
+        create: jest.fn().mockResolvedValue(row(9, 'EMERGENCIA', 'ESPERANDO', {
+          pulso: 80,
+          adulto: { ...adult, dispositivo: { id_dispositivo: 'CA-1' } },
+        })),
+      },
+      usuario: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new NotificationsService(
+      prisma,
+      {} as any,
+      { alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8] }) } as any,
+      bus,
+      {
+        modesForUsers: jest.fn().mockResolvedValue(new Map<number, AlertMode>([
+          [1, 'notification'],
+          [8, 'fullscreen'],
+        ])),
+      } as any,
+    );
+
+    await service.createDeviceAlert({ adultId: 1, tipo: 'EMERGENCIA' as any, mensaje: 'Ana se ha caído.', pulso: 80 });
+    expect(events).toEqual([
+      expect.objectContaining({ userId: 1, tipo: 'EMERGENCIA', pantalla_completa: false }),
+      expect.objectContaining({ userId: 8, tipo: 'EMERGENCIA', pantalla_completa: true }),
     ]);
   });
 
@@ -182,6 +233,7 @@ describe('Alertas de ayuda y emergencia', () => {
         alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8] }),
       } as any,
       bus,
+      defaultPreferences() as any,
     );
 
     await expect(service.finalize(3, 6, '   ')).rejects.toThrow('El informe del estado del paciente es obligatorio');

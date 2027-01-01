@@ -30,7 +30,9 @@ describe('Alertas de la pulsera', () => {
     const bus = new DeviceEventsService();
     events = [];
     bus.notification$.subscribe((event) => events.push(event));
-    const notifications = new NotificationsService(prisma, {} as any, access, bus);
+    const notifications = new NotificationsService(prisma, {} as any, access, bus, {
+      modesForUsers: jest.fn().mockResolvedValue(new Map([[3, 'fullscreen']])),
+    } as any);
     service = new DeviceService(prisma, bus, access, notifications, {} as any);
   });
 

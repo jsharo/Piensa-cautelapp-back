@@ -1,5 +1,18 @@
 import { NotificationsService } from './notifications.service';
 import { DeviceEventsService } from '../device/device-events.service';
+import { AlertMode, defaultAlertMode } from '../alert-preference/alert-mode';
+
+function defaultPreferences() {
+  return {
+    modesForUsers: jest.fn(async (_deviceId: string, userIds: number[], ownerId: number | null) => {
+      const modes = new Map<number, AlertMode>();
+      for (const userId of userIds) {
+        modes.set(userId, defaultAlertMode(userId, ownerId));
+      }
+      return modes;
+    }),
+  };
+}
 
 describe('FCM de emergencia y ayuda', () => {
   const adult = {
@@ -51,6 +64,7 @@ describe('FCM de emergencia y ayuda', () => {
       { sendMulticastNotification } as any,
       { alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8] }) } as any,
       new DeviceEventsService(),
+      defaultPreferences() as any,
     );
 
     await service.createDeviceAlert({ adultId: 1, tipo: 'EMERGENCIA' as any, mensaje: 'Ana se ha caído.', pulso: 80 });
@@ -94,6 +108,7 @@ describe('FCM de emergencia y ayuda', () => {
       { sendMulticastNotification } as any,
       { alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1] }) } as any,
       new DeviceEventsService(),
+      defaultPreferences() as any,
     );
 
     await service.createDeviceAlert({ adultId: 1, tipo: 'AYUDA' as any, mensaje: 'Ana necesita ayuda.', pulso: null });
@@ -107,6 +122,74 @@ describe('FCM de emergencia y ayuda', () => {
       fullscreen: 'false',
     });
     expect(sendMulticastNotification.mock.calls[0][4]).toBeUndefined();
+    expect(prisma.usuario.update).toHaveBeenCalledWith({
+      where: { id_usuario: 1 },
+      data: { fcm_token: null },
+    });
+  });
+
+  it('en un dispositivo compartido respeta modos mixtos y limpia UNREGISTERED en ambos envíos', async () => {
+    const sendMulticastNotification = jest
+      .fn()
+      .mockResolvedValueOnce({
+        failureCount: 1,
+        responses: [{ success: false, error: { code: 'messaging/registration-token-not-registered' } }],
+      })
+      .mockResolvedValueOnce({
+        failureCount: 1,
+        responses: [
+          { success: false, error: { code: 'UNREGISTERED', message: 'UNREGISTERED' } },
+          { success: true },
+        ],
+      });
+    const prisma: any = {
+      alerta: { create: jest.fn().mockResolvedValue(emergencyRow()) },
+      usuario: {
+        findMany: jest.fn().mockResolvedValue([
+          { id_usuario: 1, fcm_token: 'owner-token' },
+          { id_usuario: 8, fcm_token: 'member-full-token' },
+          { id_usuario: 9, fcm_token: 'member-note-token' },
+        ]),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const modesForUsers = jest.fn().mockResolvedValue(
+      new Map<number, AlertMode>([
+        [1, 'notification'],
+        [8, 'fullscreen'],
+        [9, 'notification'],
+      ]),
+    );
+    const service = new NotificationsService(
+      prisma,
+      { sendMulticastNotification } as any,
+      { alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1, 8, 9] }) } as any,
+      new DeviceEventsService(),
+      { modesForUsers } as any,
+    );
+
+    await service.createDeviceAlert({ adultId: 1, tipo: 'EMERGENCIA' as any, mensaje: 'Ana se ha caído.', pulso: 80 });
+    await Promise.resolve();
+
+    expect(modesForUsers).toHaveBeenCalledWith('CA-1', [1, 8, 9], 1);
+    expect(sendMulticastNotification).toHaveBeenCalledTimes(2);
+    expect(sendMulticastNotification.mock.calls[0][0]).toEqual(['member-full-token']);
+    expect(sendMulticastNotification.mock.calls[0][3]).toMatchObject({
+      type: 'EMERGENCY_FULLSCREEN',
+      fullscreen: 'true',
+    });
+    expect(sendMulticastNotification.mock.calls[0][4]).toEqual({ dataOnly: true, ttlMs: 60_000 });
+    expect(sendMulticastNotification.mock.calls[1][0]).toEqual(['owner-token', 'member-note-token']);
+    expect(sendMulticastNotification.mock.calls[1][3]).toMatchObject({
+      tipo: 'emergencia',
+      fullscreen: 'false',
+      pantalla_completa: 'false',
+    });
+    expect(sendMulticastNotification.mock.calls[1][4]).toBeUndefined();
+    expect(prisma.usuario.update).toHaveBeenCalledWith({
+      where: { id_usuario: 8 },
+      data: { fcm_token: null },
+    });
     expect(prisma.usuario.update).toHaveBeenCalledWith({
       where: { id_usuario: 1 },
       data: { fcm_token: null },
@@ -140,6 +223,7 @@ describe('FCM de emergencia y ayuda', () => {
         alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 1, userIds: [1] }),
       } as any,
       new DeviceEventsService(),
+      defaultPreferences() as any,
     );
 
     await service.attend(3, 4);

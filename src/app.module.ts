@@ -12,9 +12,10 @@ import { AppService } from './app.service';
 import { DeviceModule } from './device/device.module';
 import { AlarmsModule } from './alarms/alarms.module';
 import { SharedGroupModule } from './shared-group/shared-group.module';
+import { AlertPreferenceModule } from './alert-preference/alert-preference.module';
 
 @Module({
-  imports: [PrismaModule, AuthModule, UserModule, NotificationsModule, FirebaseModule, DeviceModule, AlarmsModule, SharedGroupModule, CareAccessModule],
+  imports: [PrismaModule, AuthModule, UserModule, NotificationsModule, FirebaseModule, DeviceModule, AlarmsModule, SharedGroupModule, CareAccessModule, AlertPreferenceModule],
   controllers: [AppController],
   providers: [AppService, PrismaService],
 })
