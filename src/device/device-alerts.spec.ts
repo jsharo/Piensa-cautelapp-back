@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { DeviceService } from './device.service';
 import { DeviceEventsService, NotificationEvent } from './device-events.service';
 import { Esp32ButtonAlertDto } from './dto/esp32-button-alert.dto';
@@ -62,5 +62,41 @@ describe('Alertas de la pulsera', () => {
       expect(prisma.dispositivo.update.mock.calls[0][0].data).toMatchObject({ ultimo_pulso: bpm });
       expect(events[0]).toMatchObject({ tipo, pulso: bpm });
     });
+  });
+
+  it('en mpu-alert no despacha la emergencia si el deviceId no tiene cobertura fullscreen', async () => {
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const sendMulticastNotification = jest.fn();
+    prisma.usuario.findMany.mockResolvedValue([
+      { id_usuario: 3, fcm_token: 'owner-token' },
+      { id_usuario: 8, fcm_token: 'member-token' },
+    ]);
+    prisma.alerta.create.mockImplementation(({ data }: any) => Promise.resolve({
+      id_alerta: 11,
+      ...data,
+      adulto: { ...adulto, dispositivo: { id_dispositivo: 'CA-1' } },
+    }));
+    const access: any = {
+      caregiverIdsForAdult: jest.fn().mockResolvedValue([3, 8]),
+      alertAudienceForAdult: jest.fn().mockResolvedValue({ ownerId: 3, userIds: [3, 8] }),
+    };
+    const bus = new DeviceEventsService();
+    const notifications = new NotificationsService(prisma, { sendMulticastNotification } as any, access, bus, {
+      modesForUsers: jest.fn().mockResolvedValue(new Map([
+        [3, 'notification'],
+        [8, 'notification'],
+      ])),
+    } as any);
+    const uncovered = new DeviceService(prisma, bus, access, notifications, {} as any);
+
+    await expect(
+      uncovered.handleEsp32MpuAlert(await pipe.transform({ ...base, bpm: 80 }, { type: 'body', metatype: Esp32MpuAlertDto })),
+    ).resolves.toMatchObject({ success: true, deviceId: 'CA-1' });
+
+    expect(sendMulticastNotification).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Fallo de cobertura fullscreen deviceId=CA-1 alertId=11 destinatarios=3,8',
+    );
+    errorSpy.mockRestore();
   });
 });

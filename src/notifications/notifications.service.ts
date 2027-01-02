@@ -270,7 +270,16 @@ export class NotificationsService {
     const modes = notification.tipo === TipoAlerta.EMERGENCIA
       ? await this.alertModesForAudience(notification, audience)
       : null;
-    await this.notifyCaregivers(notification.id_adulto, notification, audience, modes);
+    const deviceId = notification.adulto?.dispositivo?.id_dispositivo || '';
+    const uncoveredEmergency =
+      notification.tipo === TipoAlerta.EMERGENCIA && !this.hasFullscreenCoverage(audience, modes);
+    if (uncoveredEmergency) {
+      this.logger.error(
+        `Fallo de cobertura fullscreen deviceId=${deviceId} alertId=${notification.id_alerta} destinatarios=${audience.userIds.join(',') || 'ninguno'}`,
+      );
+    } else {
+      await this.notifyCaregivers(notification.id_adulto, notification, audience, modes);
+    }
     const adultName = notification.adulto?.nombre || 'Adulto mayor';
     const fecha = new Date().toISOString();
     for (const userId of audience.userIds) {
@@ -374,6 +383,13 @@ export class NotificationsService {
       const tokensToSend = await this.currentFcmTokens(audience.userIds);
       if (notification.tipo === TipoAlerta.EMERGENCIA) {
         const effective = modes ?? await this.alertModesForAudience(notification, audience);
+        if (!this.hasFullscreenCoverage(audience, effective)) {
+          const deviceId = notification.adulto?.dispositivo?.id_dispositivo || '';
+          this.logger.error(
+            `Fallo de cobertura fullscreen deviceId=${deviceId} alertId=${notification.id_alerta} destinatarios=${audience.userIds.join(',') || 'ninguno'}`,
+          );
+          return;
+        }
         const fullscreenTokens = tokensToSend.filter(
           (item) => this.modeForUser(effective, item.userId, audience.ownerId) === 'fullscreen',
         );
@@ -404,6 +420,13 @@ export class NotificationsService {
     ownerId: number | null,
   ): AlertMode {
     return modes?.get(userId) ?? defaultAlertMode(userId, ownerId);
+  }
+
+  private hasFullscreenCoverage(
+    audience: { ownerId: number | null; userIds: number[] },
+    modes: Map<number, AlertMode> | null | undefined,
+  ): boolean {
+    return audience.userIds.some((userId) => this.modeForUser(modes, userId, audience.ownerId) === 'fullscreen');
   }
 
   private async notifyStatus(
